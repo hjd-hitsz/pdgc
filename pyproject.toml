@@ -1,0 +1,72 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "vectro"
+version = "0.1.0"
+description = "Vectorized Trajectory Optimization via Dynamic-Batch Automatic Differentiation and Zero-Dependency C++17 Code Generation"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Jidong Huang", email = "huangjidong_jdh@hotmail.com" },
+]
+keywords = [
+    "robotics",
+    "motion-planning",
+    "trajectory-optimization",
+    "automatic-differentiation",
+    "code-generation",
+    "optimal-control",
+    "cpp17",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: C++",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.urls]
+Homepage = "https://github.com/hjd-hitsz/Vectro"
+Repository = "https://github.com/hjd-hitsz/Vectro"
+Issues = "https://github.com/hjd-hitsz/Vectro/issues"
+
+[dependency-groups]
+dev = [
+    "basedpyright>=1.28",
+    "pybind11>=2.13",
+    "pytest>=8.3",
+    "ruff>=0.9",
+    "scipy>=1.11",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vectro"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E501", "F", "I", "UP"]
+
+[tool.basedpyright]
+typeCheckingMode = "basic"
+include = ["src/vectro", "tests"]
+pythonVersion = "3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-p", "no:launch_testing", "-p", "no:launch_ros"]
+filterwarnings = ["error::RuntimeWarning"]
