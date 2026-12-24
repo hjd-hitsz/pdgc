@@ -2,7 +2,7 @@
 
 ## Scope & Design Principles
 
-`Vectro` is a standalone, general-purpose, lightweight Python-to-C++17 batched automatic differentiation and code-generation library for robotics motion planning, optimal control, and nonlinear optimization.
+`vectro` is a standalone, general-purpose, lightweight Python-to-C++17 batched automatic differentiation and code-generation library for robotics motion planning, optimal control, and nonlinear optimization.
 
 - **Strict Domain-Agnosticism in Core (`src/vectro/`)**: Core IR, AD passes, frontend tracer, and C++17 emitters must NEVER hardcode project-specific or sub-domain abstractions (no Lie groups, URDFs, splines, ALM/PHR, catenaries, or specific solvers in core). Optional domain helpers belong strictly under `src/vectro/contrib/`, `examples/`, or `benchmarks/`.
 - **Minimal Dependencies**: Runtime core depends ONLY on Python 3.10+ and NumPy. Generated C++17 headers must have zero external dependencies (`<algorithm>`, `<cmath>`, `<cstddef>`, `<cstdint>`, `<cstring>` only); Eigen and `pybind11` adapters are strictly opt-in.

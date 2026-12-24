@@ -1,12 +1,12 @@
-# Vectro
+# vectro
 
 **Vectorized Trajectory Optimization via Dynamic-Batch Automatic Differentiation and Zero-Dependency C++17 Code Generation**
 
-Vectro is a lightweight, pure-Python/NumPy batched automatic differentiation and C++17 code-generation library built for robotics motion planning, optimal control, nonlinear least squares, and factor-graph optimization.
+`vectro` is a lightweight, pure-Python/NumPy batched automatic differentiation and C++17 code-generation library built for robotics motion planning, optimal control, nonlinear least squares, and factor-graph optimization.
 
 Write your math **once** in idiomatic NumPy inside Python decorators (`@vt.jit`, `@vt.value_and_grad`, `@vt.value_and_jacrev`, `@vt.custom_op`) — debug eagerly in Python, JIT-compile to native C++17 in ~0.17 s for SciPy prototyping, or export standalone zero-dependency templated C++17 headers (with optional zero-copy Eigen adapters, CMake targets, and `pybind11` bindings) for sub-millisecond production solvers (`LBFGSpp`, `HPIPM`, `Fatrop`, `OSQP`, `Clarabel`, `IPOPT`, `Ceres`).
 
-## Why Vectro?
+## Why vectro?
 
 - **100% Native NumPy Authoring**: Write `np.cos`, `np.sqrt`, `np.stack`, `np.sum`, `np.linalg.norm`, `@`, `poses[edge_i]`, and `cp[span_base[:, None] + np.arange(4)]` directly — no CasADi-style symbolic boilerplate or dual NumPy/symbolic implementations.
 - **Dynamic Batch Axes, Zero Recompilation**: Leading batch dimensions (`B`, `(P, T)`) are runtime `int64_t` arguments. Compile once; call with `B = 0, 16, 128, 4096` without static-shape recompiles or `.map(n)` caches.
