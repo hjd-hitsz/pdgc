@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy import optimize as sp_opt
 
-import vectro as vt
+import pdgc as pg
 
 
 def _pure_rosenbrock(x: np.ndarray) -> Any:
@@ -16,9 +16,9 @@ def _pure_rosenbrock(x: np.ndarray) -> Any:
 def test_e2e_lbfgs_lbfgsb_bfgs_newton_cg_llvm_zero_callbacks() -> None:
     x0 = np.array([-1.2, 1.0, -1.2, 1.0], dtype=np.float64)
     ref = sp_opt.minimize(lambda v: float(_pure_rosenbrock(v)), x0, method="L-BFGS-B")
-    opts = vt.SolverOptions(max_iter=500, tol=1e-7, gtol=1e-7, backend="llvm")
+    opts = pg.SolverOptions(max_iter=500, tol=1e-7, gtol=1e-7, backend="llvm")
 
-    lbfgs_s = vt.LBFGS(_pure_rosenbrock, history_size=12, options=opts)
+    lbfgs_s = pg.LBFGS(_pure_rosenbrock, history_size=12, options=opts)
     res_lbfgs = lbfgs_s.run(x0)
     assert res_lbfgs.converged
     assert res_lbfgs.python_callbacks == 0
@@ -30,7 +30,7 @@ def test_e2e_lbfgs_lbfgsb_bfgs_newton_cg_llvm_zero_callbacks() -> None:
     ref_b = sp_opt.minimize(
         lambda v: float(_pure_rosenbrock(v)), x0, method="L-BFGS-B", bounds=list(zip(lb, ub))
     )
-    lbfgsb_s = vt.LBFGSB(_pure_rosenbrock, bounds=(lb, ub), options=opts)
+    lbfgsb_s = pg.LBFGSB(_pure_rosenbrock, bounds=(lb, ub), options=opts)
     res_lbfgsb = lbfgsb_s.run(x0)
     assert res_lbfgsb.converged
     assert res_lbfgsb.python_callbacks == 0
@@ -38,17 +38,17 @@ def test_e2e_lbfgs_lbfgsb_bfgs_newton_cg_llvm_zero_callbacks() -> None:
     assert np.all(res_lbfgsb.params >= lb - 1e-12) and np.all(res_lbfgsb.params <= ub + 1e-12)
     assert np.allclose(res_lbfgsb.params, ref_b.x, atol=1e-3)
 
-    res_bfgs = vt.BFGS(_pure_rosenbrock, options=opts).run(x0)
+    res_bfgs = pg.BFGS(_pure_rosenbrock, options=opts).run(x0)
     assert res_bfgs.converged
     assert res_bfgs.python_callbacks == 0
     assert np.allclose(res_bfgs.params, np.ones(4), atol=1e-4)
 
-    res_dn = vt.DenseNewton(_pure_rosenbrock, options=opts).run(x0)
+    res_dn = pg.DenseNewton(_pure_rosenbrock, options=opts).run(x0)
     assert res_dn.converged
     assert res_dn.python_callbacks == 0
     assert np.allclose(res_dn.params, np.ones(4), atol=1e-5)
 
-    ncg_s = vt.NewtonCG(_pure_rosenbrock, options=opts)
+    ncg_s = pg.NewtonCG(_pure_rosenbrock, options=opts)
     res_ncg = ncg_s.run(x0)
     assert res_ncg.converged
     assert res_ncg.python_callbacks == 0
@@ -58,8 +58,8 @@ def test_e2e_lbfgs_lbfgsb_bfgs_newton_cg_llvm_zero_callbacks() -> None:
     def nonconvex(x: np.ndarray) -> np.ndarray:
         return (x[0] ** 2 - 1.0) ** 2 + (x[1] - 0.5) ** 2
 
-    res_tr = vt.TrustRegionNewtonCG(
-        nonconvex, options=vt.SolverOptions(max_iter=100, tol=1e-8, gtol=1e-8, backend="llvm")
+    res_tr = pg.TrustRegionNewtonCG(
+        nonconvex, options=pg.SolverOptions(max_iter=100, tol=1e-8, gtol=1e-8, backend="llvm")
     ).run(np.array([0.05, -2.0]))
     assert res_tr.converged
     assert res_tr.python_callbacks == 0
@@ -72,9 +72,9 @@ def test_e2e_dynamic_polymorphism_lbfgs_newton_cg_batched_solvers() -> None:
         diff = x - target
         return 0.5 * np.sum(weights * diff * diff) + 0.05 * np.sum(diff**4)
 
-    opts = vt.SolverOptions(max_iter=150, tol=1e-8, gtol=1e-8, backend="llvm")
-    lbfgs_dyn = vt.LBFGS(dyn_quad, options=opts)
-    ncg_dyn = vt.NewtonCG(dyn_quad, options=opts)
+    opts = pg.SolverOptions(max_iter=150, tol=1e-8, gtol=1e-8, backend="llvm")
+    lbfgs_dyn = pg.LBFGS(dyn_quad, options=opts)
+    ncg_dyn = pg.NewtonCG(dyn_quad, options=opts)
 
     rng = np.random.default_rng(314)
     for n_len in (4, 16, 64, 0):
@@ -105,8 +105,8 @@ def test_e2e_dynamic_polymorphism_lbfgs_newton_cg_batched_solvers() -> None:
         diff = x - target
         return 0.5 * np.sum(weights * diff * diff, axis=1) + 0.05 * np.sum(diff**4, axis=1)
 
-    b_bfgs = vt.BatchedBFGS(batched_obj, options=opts)
-    b_newton = vt.BatchedNewton(batched_obj, options=opts)
+    b_bfgs = pg.BatchedBFGS(batched_obj, options=opts)
+    b_newton = pg.BatchedNewton(batched_obj, options=opts)
     for batch in (1, 16, 64, 0):
         x0 = rng.normal(size=(batch, 3))
         tgt = rng.uniform(-1.5, 1.5, size=(batch, 3))
@@ -138,11 +138,11 @@ def test_e2e_gauss_newton_and_lm_llvm_zero_callbacks_and_polymorphic(linear_mode
 
     truth = np.array([2.5, 1.3, 0.5], dtype=np.float64)
     x0 = np.array([1.0, 0.5, 0.0], dtype=np.float64)
-    opts = vt.SolverOptions(max_iter=100, tol=1e-8, gtol=1e-8, backend="llvm")
+    opts = pg.SolverOptions(max_iter=100, tol=1e-8, gtol=1e-8, backend="llvm")
     dyn = {1: {0: "M"}, 2: {0: "M"}}
 
-    gn = vt.GaussNewton(exp_residual, linear_solver=linear_mode, dynamic_axes=dyn, options=opts)
-    lm = vt.LevenbergMarquardt(
+    gn = pg.GaussNewton(exp_residual, linear_solver=linear_mode, dynamic_axes=dyn, options=opts)
+    lm = pg.LevenbergMarquardt(
         exp_residual, linear_solver=linear_mode, dynamic_axes=dyn, options=opts
     )
 
@@ -195,13 +195,13 @@ def test_e2e_alm_and_sqp_llvm_zero_callbacks_match_scipy_slsqp() -> None:
     )
     assert ref.success
 
-    alm = vt.AugmentedLagrangian(
+    alm = pg.AugmentedLagrangian(
         obj,
         eq_fun=eq_c,
         ineq_fun=ineq_c,
         bounds=(lb, ub),
         inner_solver="lbfgsb",
-        options=vt.SolverOptions(max_iter=40, tol=1e-6, gtol=1e-6, backend="llvm"),
+        options=pg.SolverOptions(max_iter=40, tol=1e-6, gtol=1e-6, backend="llvm"),
     )
     res_alm = alm.run(x0)
     assert res_alm.converged
@@ -211,12 +211,12 @@ def test_e2e_alm_and_sqp_llvm_zero_callbacks_match_scipy_slsqp() -> None:
     assert np.allclose(res_alm.params, ref.x, atol=1e-3)
     assert abs(res_alm.value - float(ref.fun)) < 1e-4
 
-    sqp = vt.SQP(
+    sqp = pg.SQP(
         obj,
         eq_fun=eq_c,
         ineq_fun=ineq_c,
         bounds=(lb, ub),
-        options=vt.SolverOptions(max_iter=80, tol=1e-6, gtol=1e-6, backend="llvm"),
+        options=pg.SolverOptions(max_iter=80, tol=1e-6, gtol=1e-6, backend="llvm"),
     )
     res_sqp = sqp.run(x0)
     assert res_sqp.converged
@@ -231,12 +231,12 @@ def test_e2e_alm_and_sqp_llvm_zero_callbacks_match_scipy_slsqp() -> None:
     def dyn_ineq(x: np.ndarray, a_mat: np.ndarray, b_vec: np.ndarray) -> np.ndarray:
         return np.matmul(a_mat, x) - b_vec
 
-    alm_dyn = vt.AugmentedLagrangian(
+    alm_dyn = pg.AugmentedLagrangian(
         dyn_obj,
         ineq_fun=dyn_ineq,
         dynamic_axes={1: {0: "M"}, 2: {0: "M"}},
         inner_solver="lbfgs",
-        options=vt.SolverOptions(max_iter=40, tol=1e-6, gtol=1e-6, backend="llvm"),
+        options=pg.SolverOptions(max_iter=40, tol=1e-6, gtol=1e-6, backend="llvm"),
     )
     a1 = np.array([[1.0, 1.0], [1.0, 0.0]], dtype=np.float64)
     b1 = np.array([1.0, 0.8], dtype=np.float64)

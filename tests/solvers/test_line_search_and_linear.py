@@ -4,14 +4,14 @@ import numpy as np
 import pytest
 from scipy import sparse as sp_sparse
 
-from vectro.solvers.line_search import (
+from pdgc.solvers.line_search import (
     armijo_backtracking,
     batched_armijo_backtracking,
     steihaug_toint_cg,
     strong_wolfe_line_search,
     update_trust_region_radius,
 )
-from vectro.solvers.linear import (
+from pdgc.solvers.linear import (
     CGLinearSolver,
     DenseLinearSolver,
     LinearSolveResult,

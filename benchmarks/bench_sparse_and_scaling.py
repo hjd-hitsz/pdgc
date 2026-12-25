@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-import vectro as vt
+import pdgc as pg
 from examples.batched_local_ik import (
     build_batched_ik_scenario,
     make_batched_bfgs_ik_solver,
@@ -21,12 +21,12 @@ from examples.large_scale_se2_slam import (
     solve_large_se2_scipy_gn,
     solve_large_se2_scipy_trf,
 )
-from vectro.compiler.runtime.llvm.engine import LLVMJITEngine
+from pdgc.compiler.runtime.llvm.engine import LLVMJITEngine
 
 from ._stats import checksum_tree, fmt_stat, fmt_time, measure_callable, stat_to_dict
 
 
-def _solver_chk(res: vt.SolverResult) -> float:
+def _solver_chk(res: pg.SolverResult) -> float:
     return checksum_tree(res.params) + float(res.value)
 
 
@@ -157,10 +157,10 @@ def _bench_simd_ablation(repeats: int) -> tuple[list[dict[str, Any]], float]:
         outputs_by_flag: dict[bool, np.ndarray] = {}
         for enabled in (False, True):
             try:
-                vt.reset_config()
-                vt.update_config("enable_simd", enabled)
-                vt.update_config("num_threads", 1)
-                jit_fn = vt.jit(fn, dynamic_axes={0: {0: "B"}}, backend="llvm")
+                pg.reset_config()
+                pg.update_config("enable_simd", enabled)
+                pg.update_config("num_threads", 1)
+                jit_fn = pg.jit(fn, dynamic_axes={0: {0: "B"}}, backend="llvm")
                 t0 = time.perf_counter()
                 out0 = np.asarray(jit_fn(*inputs))
                 c_ms = (time.perf_counter() - t0) * 1000.0
@@ -179,7 +179,7 @@ def _bench_simd_ablation(repeats: int) -> tuple[list[dict[str, Any]], float]:
                 outputs_by_flag[enabled] = out0
                 total_chk += st.checksum
             finally:
-                vt.reset_config()
+                pg.reset_config()
         diff = float(np.max(np.abs(outputs_by_flag[True] - outputs_by_flag[False])))
         s_off = stats_by_flag[False]
         s_on = stats_by_flag[True]
@@ -219,7 +219,7 @@ def _bench_thread_scaling(repeats: int) -> tuple[list[dict[str, Any]], float]:
             parts: list[str] = []
             max_diff = 0.0
             for t in threads:
-                with vt.thread_limits(t):
+                with pg.thread_limits(t):
                     st = measure_callable(
                         f"mt_{name}_B{batch}_T{t}",
                         lambda s=solver, sc_=sc: solve_batched_ik_scenario(s, sc_),
@@ -251,7 +251,7 @@ def _bench_thread_scaling(repeats: int) -> tuple[list[dict[str, Any]], float]:
             print(f"  {name:14s} B={batch:4d}: " + " | ".join(parts) + f" | diff={max_diff:.1e}")
 
     rng = np.random.default_rng(91)
-    jit_fn = vt.jit(_simd_heavy_kernel, dynamic_axes={0: {0: "B"}}, backend="llvm")
+    jit_fn = pg.jit(_simd_heavy_kernel, dynamic_axes={0: {0: "B"}}, backend="llvm")
     for b_jit in (16384, 524288):
         x = rng.uniform(0.5, 2.0, size=(b_jit,)).astype(np.float64)
         y = rng.uniform(0.5, 2.0, size=(b_jit,)).astype(np.float64)
@@ -263,7 +263,7 @@ def _bench_thread_scaling(repeats: int) -> tuple[list[dict[str, Any]], float]:
         parts = []
         max_diff = 0.0
         for t in threads:
-            with vt.thread_limits(t):
+            with pg.thread_limits(t):
                 st = measure_callable(
                     f"mt_jit_elem_B{b_jit}_T{t}",
                     lambda xx=x, yy=y, zz=z: jit_fn(xx, yy, zz),
@@ -294,11 +294,11 @@ def _bench_disk_cache() -> tuple[dict[str, Any], float]:
     print("\n[8] Persistent Disk .o Cache (Cold Compile vs Fresh-Engine Warm Load)")
     g = build_large_se2_pose_graph(25, loop_stride=25, seed=2026)
     engine = LLVMJITEngine.default()
-    with tempfile.TemporaryDirectory(prefix="vectro_disk_cache_bench_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="pdgc_disk_cache_bench_") as tmp_dir:
         try:
-            vt.reset_config()
-            vt.update_config("compilation_cache_dir", tmp_dir)
-            vt.update_config("persistent_cache_min_compile_time_secs", 0.0)
+            pg.reset_config()
+            pg.update_config("compilation_cache_dir", tmp_dir)
+            pg.update_config("persistent_cache_min_compile_time_secs", 0.0)
             engine.disk_cache.reset_stats()
 
             solver_cold = make_large_se2_solver("lm_sparse")
@@ -333,7 +333,7 @@ def _bench_disk_cache() -> tuple[dict[str, Any], float]:
             res_warm = solve_large_se2_scenario(solver_warm, g)
             chk = _solver_chk(res_warm)
         finally:
-            vt.reset_config()
+            pg.reset_config()
 
     speedup = cold_ms / max(warm_ms, 1e-6)
     print(

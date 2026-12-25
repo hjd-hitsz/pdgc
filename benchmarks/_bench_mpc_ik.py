@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 from scipy import optimize as sp_opt
 
-import vectro as vt
+import pdgc as pg
 from examples.batched_local_ik import (
     batched_ik_objective,
     build_batched_ik_scenario,
@@ -25,7 +25,7 @@ from examples.rk4_nonlinear_mpc import (
 from ._stats import checksum_tree, fmt_stat, measure_callable, stat_to_dict
 
 
-def _solver_chk(res: vt.SolverResult) -> float:
+def _solver_chk(res: pg.SolverResult) -> float:
     return checksum_tree(res.params) + float(res.value)
 
 
@@ -144,7 +144,7 @@ def bench_batched_ik(repeats: int) -> tuple[list[dict[str, Any]], float]:
 
     for batch in (0, 1, 64, 512):
         sc = build_batched_ik_scenario(batch)
-        with vt.thread_limits(1):
+        with pg.thread_limits(1):
             rn = measure_callable(
                 f"ik_BatchedNewton_B{batch}",
                 lambda s=sc: solve_batched_ik_scenario(bn, s),

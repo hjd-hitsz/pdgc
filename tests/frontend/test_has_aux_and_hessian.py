@@ -5,8 +5,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-import vectro as vt
-from vectro.exceptions import VectroShapeError, VectroTypeError
+import pdgc as pg
+from pdgc.exceptions import PDGCShapeError, PDGCTypeError
 
 
 def _assert_close(actual: Any, expected: Any, *, rtol: float = 1e-10, atol: float = 1e-10) -> None:
@@ -26,8 +26,8 @@ def test_has_aux_grad_and_value_and_grad_pytrees_and_zero_batch() -> None:
         return loss, aux
 
     x = np.array([[1.0, -2.0], [3.0, 0.5], [-1.0, 4.0]])
-    g_fn = vt.grad(loss_aux, has_aux=True)
-    vg_fn = vt.value_and_grad(loss_aux, has_aux=True)
+    g_fn = pg.grad(loss_aux, has_aux=True)
+    vg_fn = pg.value_and_grad(loss_aux, has_aux=True)
     grads, aux = g_fn(x)
     _assert_close(grads, 2.0 * x)
     _assert_close(aux["norm2"], np.sum(x * x))
@@ -42,8 +42,8 @@ def test_has_aux_grad_and_value_and_grad_pytrees_and_zero_batch() -> None:
     assert g_fn.compile_count == 1
     assert vg_fn.compile_count == 1
 
-    g_batch = vt.grad(loss_aux, dynamic_axes={0: {0: "B"}}, has_aux=True)
-    vg_batch = vt.value_and_grad(
+    g_batch = pg.grad(loss_aux, dynamic_axes={0: {0: "B"}}, has_aux=True)
+    vg_batch = pg.value_and_grad(
         loss_aux, dynamic_axes={0: {0: "B"}}, has_aux=True
     )
     for batch in (3, 0, 7):
@@ -59,7 +59,7 @@ def test_has_aux_grad_and_value_and_grad_pytrees_and_zero_batch() -> None:
     assert g_batch.compile_count == 1
     assert vg_batch.compile_count == 1
 
-    jitted = vt.jit(vg_batch)
+    jitted = pg.jit(vg_batch)
     for batch in (2, 0):
         arr = np.arange(float(batch * 2)).reshape(batch, 2)
         (val, ax), gr = jitted(arr)
@@ -77,10 +77,10 @@ def test_has_aux_none_empty_and_fail_fast() -> None:
         return np.sum(x * x), ()
 
     x = np.array([1.0, -2.0])
-    grads, aux = vt.grad(loss_none, has_aux=True)(x)
+    grads, aux = pg.grad(loss_none, has_aux=True)(x)
     _assert_close(grads, 2.0 * x)
     assert aux is None
-    (val, aux2), grads2 = vt.value_and_grad(loss_empty, has_aux=True)(x)
+    (val, aux2), grads2 = pg.value_and_grad(loss_empty, has_aux=True)(x)
     _assert_close(val, np.sum(x * x))
     _assert_close(grads2, 2.0 * x)
     assert aux2 == ()
@@ -91,12 +91,12 @@ def test_has_aux_none_empty_and_fail_fast() -> None:
     def bad_loss_tree(x: Any) -> Any:
         return (np.sum(x * x), np.sum(x)), x
 
-    with pytest.raises(VectroShapeError):
-        vt.grad(bad_scalar, has_aux=True)(x)
-    with pytest.raises(VectroShapeError):
-        vt.value_and_grad(bad_scalar, has_aux=True)(x)
-    with pytest.raises(VectroShapeError):
-        vt.grad(bad_loss_tree, has_aux=True)(x)
+    with pytest.raises(PDGCShapeError):
+        pg.grad(bad_scalar, has_aux=True)(x)
+    with pytest.raises(PDGCShapeError):
+        pg.value_and_grad(bad_scalar, has_aux=True)(x)
+    with pytest.raises(PDGCShapeError):
+        pg.grad(bad_loss_tree, has_aux=True)(x)
 
 
 def test_hessian_static_vector_pytree_multi_arg_and_finite_difference() -> None:
@@ -104,11 +104,11 @@ def test_hessian_static_vector_pytree_multi_arg_and_finite_difference() -> None:
         return np.sum(np.sin(x) * x * x) + 0.1 * np.sum(x) * np.sum(x)
 
     x = np.array([0.4, -0.7, 1.2, 0.3])
-    h_fn = vt.hessian(f)
+    h_fn = pg.hessian(f)
     H = h_fn(x)
     assert H.shape == (4, 4)
     _assert_close(H, H.T)
-    g_fn = vt.grad(f, dynamic_axes={0: {}})
+    g_fn = pg.grad(f, dynamic_axes={0: {}})
     eps = 1e-6
     H_fd = np.zeros_like(H)
     for j in range(x.size):
@@ -126,7 +126,7 @@ def test_hessian_static_vector_pytree_multi_arg_and_finite_difference() -> None:
 
     ha = np.array([1.0, -2.0])
     hb = np.array([0.5, 3.0])
-    hp = vt.hessian(pytree_loss)
+    hp = pg.hessian(pytree_loss)
     out = hp((ha, hb))
     assert isinstance(out, tuple) and len(out) == 2
     assert isinstance(out[0], tuple) and len(out[0]) == 2
@@ -136,7 +136,7 @@ def test_hessian_static_vector_pytree_multi_arg_and_finite_difference() -> None:
     def multi_loss(xv: Any, yv: Any) -> Any:
         return np.sum(xv * xv * yv) + np.sum(xv * yv * yv)
 
-    hm = vt.hessian(multi_loss, argnums=(0, 1))
+    hm = pg.hessian(multi_loss, argnums=(0, 1))
     mx = np.array([1.0, 2.0, -1.0])
     my = np.array([0.5, -1.5, 2.0])
     hm_out = hm(mx, my)
@@ -154,7 +154,7 @@ def test_hessian_batched_polymorphism_zero_batch_and_fail_fast() -> None:
     def loss(x: Any) -> Any:
         return np.sum(x * x * x)
 
-    hb = vt.hessian(loss, dynamic_axes={0: {0: "B"}})
+    hb = pg.hessian(loss, dynamic_axes={0: {0: "B"}})
     for batch in (3, 0, 6):
         arr = np.arange(float(batch * 2)).reshape(batch, 2) * 0.3
         H = hb(arr)
@@ -166,7 +166,7 @@ def test_hessian_batched_polymorphism_zero_batch_and_fail_fast() -> None:
             _assert_close(H, expected)
     assert hb.compile_count == 1
 
-    with pytest.raises(VectroTypeError):
-        vt.hessian(123)  # type: ignore[arg-type]
+    with pytest.raises(PDGCTypeError):
+        pg.hessian(123)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
-        vt.hessian()  # type: ignore[call-arg]
+        pg.hessian()  # type: ignore[call-arg]

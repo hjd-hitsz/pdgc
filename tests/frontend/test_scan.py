@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-import vectro as vt
-from vectro.exceptions import VectroShapeError, VectroTypeError
+import pdgc as pg
+from pdgc.exceptions import PDGCShapeError, PDGCTypeError
 
 
 def _finite_diff_grad(fn, args, arg_idx, eps=1e-6):
@@ -35,43 +35,43 @@ def test_scan_eager_and_reverse_and_errors() -> None:
         nxt = c + x
         return nxt, nxt
 
-    final_c, ys = vt.scan(cumsum_step, np.array(0.0), xs)
+    final_c, ys = pg.scan(cumsum_step, np.array(0.0), xs)
     np.testing.assert_allclose(final_c, 10.0)
     np.testing.assert_allclose(ys, np.array([1.0, 3.0, 6.0, 10.0]))
 
-    rev_c, rev_ys = vt.scan(cumsum_step, np.array(0.0), xs, reverse=True)
+    rev_c, rev_ys = pg.scan(cumsum_step, np.array(0.0), xs, reverse=True)
     np.testing.assert_allclose(rev_c, 10.0)
     np.testing.assert_allclose(rev_ys, np.array([10.0, 9.0, 7.0, 4.0]))
 
-    no_xs_c, no_xs_ys = vt.scan(lambda c, _: (c * 2.0 + 1.0, c), np.array(1.0), None, length=4)
+    no_xs_c, no_xs_ys = pg.scan(lambda c, _: (c * 2.0 + 1.0, c), np.array(1.0), None, length=4)
     np.testing.assert_allclose(no_xs_c, 31.0)
     np.testing.assert_allclose(no_xs_ys, np.array([1.0, 3.0, 7.0, 15.0]))
 
-    none_c, none_ys = vt.scan(lambda c, x: (c + x, None), np.array(0.0), xs)
+    none_c, none_ys = pg.scan(lambda c, x: (c + x, None), np.array(0.0), xs)
     np.testing.assert_allclose(none_c, 10.0)
     assert none_ys is None
 
-    z_c, z_ys = vt.scan(cumsum_step, np.array(5.0), np.empty((0,), dtype=np.float64))
+    z_c, z_ys = pg.scan(cumsum_step, np.array(5.0), np.empty((0,), dtype=np.float64))
     np.testing.assert_allclose(z_c, 5.0)
     assert z_ys.shape == (0,)
 
-    with pytest.raises(VectroShapeError):
-        vt.scan(lambda c, x: (np.zeros(2), x), np.array(0.0), xs)
-    with pytest.raises(VectroTypeError):
-        vt.scan(lambda c, x: (np.float32(c + x), x), np.float64(0.0), xs)
-    with pytest.raises(VectroTypeError):
-        vt.scan(lambda c, x: c + x, np.array(0.0), xs)  # type: ignore[arg-type,return-value]
-    with pytest.raises(VectroShapeError):
-        vt.scan(cumsum_step, np.array(0.0), None)
-    with pytest.raises(VectroShapeError):
-        vt.scan(cumsum_step, np.array(0.0), np.array(1.0))
-    with pytest.raises(VectroShapeError):
-        vt.scan(cumsum_step, np.array(0.0), xs, length=-1)
+    with pytest.raises(PDGCShapeError):
+        pg.scan(lambda c, x: (np.zeros(2), x), np.array(0.0), xs)
+    with pytest.raises(PDGCTypeError):
+        pg.scan(lambda c, x: (np.float32(c + x), x), np.float64(0.0), xs)
+    with pytest.raises(PDGCTypeError):
+        pg.scan(lambda c, x: c + x, np.array(0.0), xs)  # type: ignore[arg-type,return-value]
+    with pytest.raises(PDGCShapeError):
+        pg.scan(cumsum_step, np.array(0.0), None)
+    with pytest.raises(PDGCShapeError):
+        pg.scan(cumsum_step, np.array(0.0), np.array(1.0))
+    with pytest.raises(PDGCShapeError):
+        pg.scan(cumsum_step, np.array(0.0), xs, length=-1)
 
 
 @pytest.mark.parametrize("backend", ["interpreter", "llvm"])
 def test_scan_jit_dynamic_horizon_zero_recompile(backend: str) -> None:
-    @vt.jit(backend=backend)
+    @pg.jit(backend=backend)
     def rollout(x0, U):
         def step(carry, u):
             x, k = carry
@@ -79,7 +79,7 @@ def test_scan_jit_dynamic_horizon_zero_recompile(backend: str) -> None:
             cost = np.sum(x_next * x_next)
             return (x_next, k + 1), (x_next, cost)
 
-        return vt.scan(step, (x0, np.int64(0)), U)
+        return pg.scan(step, (x0, np.int64(0)), U)
 
     rng = np.random.default_rng(7)
     x0 = np.array([1.0, -0.5, 0.25], dtype=np.float64)
@@ -106,31 +106,31 @@ def test_scan_jit_dynamic_horizon_zero_recompile(backend: str) -> None:
 
 @pytest.mark.parametrize("backend", ["interpreter", "llvm"])
 def test_scan_reverse_xs_none_and_carry_none(backend: str) -> None:
-    @vt.jit(backend=backend)
+    @pg.jit(backend=backend)
     def rev_scan(x0, xs):
-        return vt.scan(lambda c, x: (0.5 * c + x, c + x), x0, xs, reverse=True)
+        return pg.scan(lambda c, x: (0.5 * c + x, c + x), x0, xs, reverse=True)
 
     x0 = np.array([1.0, 2.0], dtype=np.float64)
     for t_len in (6, 12, 0):
         xs = np.arange(t_len * 2, dtype=np.float64).reshape(t_len, 2) * 0.1
         fc, ys = rev_scan(x0, xs)
-        ref_fc, ref_ys = vt.scan(lambda c, x: (0.5 * c + x, c + x), x0, xs, reverse=True)
+        ref_fc, ref_ys = pg.scan(lambda c, x: (0.5 * c + x, c + x), x0, xs, reverse=True)
         np.testing.assert_allclose(fc, ref_fc, atol=1e-12)
         np.testing.assert_allclose(ys, ref_ys, atol=1e-12)
     assert rev_scan.compile_count == 1
 
-    @vt.jit(backend=backend)
+    @pg.jit(backend=backend)
     def fixed_len_no_xs(x0):
-        return vt.scan(lambda c, _: (c * 1.1 + 0.3, c * c), x0, None, length=5)
+        return pg.scan(lambda c, _: (c * 1.1 + 0.3, c * c), x0, None, length=5)
 
     fc2, ys2 = fixed_len_no_xs(np.array(0.5))
-    ref_fc2, ref_ys2 = vt.scan(lambda c, _: (c * 1.1 + 0.3, c * c), np.array(0.5), None, length=5)
+    ref_fc2, ref_ys2 = pg.scan(lambda c, _: (c * 1.1 + 0.3, c * c), np.array(0.5), None, length=5)
     np.testing.assert_allclose(fc2, ref_fc2, atol=1e-12)
     np.testing.assert_allclose(ys2, ref_ys2, atol=1e-12)
 
-    @vt.jit(backend=backend)
+    @pg.jit(backend=backend)
     def pure_map(xs):
-        return vt.scan(lambda _, x: (None, np.sin(x) + 1.0), None, xs)
+        return pg.scan(lambda _, x: (None, np.sin(x) + 1.0), None, xs)
 
     xs_m = np.linspace(-1.0, 1.0, 9)
     c_none, y_map = pure_map(xs_m)
@@ -147,7 +147,7 @@ def test_scan_bptt_jvp_hvp_and_closure_capture(backend: str) -> None:
             stage_cost = 0.5 * np.sum((x_next - x_goal) ** 2) + 0.1 * np.sum(u * u)
             return (x_next, count + 1), stage_cost
 
-        (x_final, _), stage_costs = vt.scan(step, (x0, np.int64(0)), U)
+        (x_final, _), stage_costs = pg.scan(step, (x0, np.int64(0)), U)
         return np.sum(stage_costs) + 2.0 * np.sum((x_final - x_goal) ** 2)
 
     rng = np.random.default_rng(19)
@@ -156,7 +156,7 @@ def test_scan_bptt_jvp_hvp_and_closure_capture(backend: str) -> None:
     A = rng.normal(scale=0.3, size=(3, 3))
     x_goal = np.array([1.0, 0.5, -0.5], dtype=np.float64)
 
-    vg = vt.value_and_grad(
+    vg = pg.value_and_grad(
         loss_fn,
         argnums=(0, 1, 2, 3, 4),
         dynamic_axes={0: {}, 1: {0: "T"}, 2: {}, 3: {}, 4: {}},
@@ -178,7 +178,7 @@ def test_scan_bptt_jvp_hvp_and_closure_capture(backend: str) -> None:
     vdt = np.array(0.7, dtype=np.float64)
     vA = rng.normal(size=(3, 3))
     vg_goal = rng.normal(size=(3,))
-    p_val, t_val = vt.jvp(
+    p_val, t_val = pg.jvp(
         loss_fn,
         (x0, U_j, dt, A, x_goal),
         (vx0, vU, vdt, vA, vg_goal),
@@ -199,20 +199,20 @@ def test_scan_bptt_jvp_hvp_and_closure_capture(backend: str) -> None:
     def u_only_loss(U_arg):
         return loss_fn(x0, U_arg, dt, A, x_goal)
 
-    hvp_fn = vt.hvp(u_only_loss, dynamic_axes={0: {0: "T"}}, backend=backend)
-    grad_u = vt.grad(u_only_loss, dynamic_axes={0: {0: "T"}}, backend=backend)
+    hvp_fn = pg.hvp(u_only_loss, dynamic_axes={0: {0: "T"}}, backend=backend)
+    grad_u = pg.grad(u_only_loss, dynamic_axes={0: {0: "T"}}, backend=backend)
     hv = hvp_fn(U_j, vU)
     eps = 1e-6
     hv_fd = (grad_u(U_j + eps * vU) - grad_u(U_j - eps * vU)) / (2.0 * eps)
     np.testing.assert_allclose(hv, hv_fd, atol=1e-5, rtol=1e-5)
 
     def rev_loss(x0_a, U_a):
-        fc, ys = vt.scan(
+        fc, ys = pg.scan(
             lambda c, u: (0.8 * c + np.sin(u), c * c + u), x0_a, U_a, reverse=True
         )
         return np.sum(fc * fc) + np.sum(ys)
 
-    rev_vg = vt.value_and_grad(
+    rev_vg = pg.value_and_grad(
         rev_loss, argnums=(0, 1), dynamic_axes={0: {}, 1: {0: "T"}}, backend=backend
     )
     r_val, (gx0, gU) = rev_vg(x0, U_j)
@@ -223,7 +223,7 @@ def test_scan_bptt_jvp_hvp_and_closure_capture(backend: str) -> None:
 
 @pytest.mark.parametrize("backend", ["interpreter", "llvm"])
 def test_scan_with_cond_custom_vjp_nested_and_vmap(backend: str) -> None:
-    @vt.custom_vjp
+    @pg.custom_vjp
     def soft_act(z):
         return np.tanh(z)
 
@@ -238,7 +238,7 @@ def test_scan_with_cond_custom_vjp_nested_and_vmap(backend: str) -> None:
 
     def cond_custom_loss(x0, U):
         def step(x, u):
-            x_next = vt.cond(
+            x_next = pg.cond(
                 np.sum(x) > 0.0,
                 lambda a, b: 0.9 * a + soft_act(b),
                 lambda a, b: 0.7 * a + 0.5 * soft_act(b),
@@ -247,13 +247,13 @@ def test_scan_with_cond_custom_vjp_nested_and_vmap(backend: str) -> None:
             )
             return x_next, np.sum(x_next * x_next)
 
-        xf, cs = vt.scan(step, x0, U)
+        xf, cs = pg.scan(step, x0, U)
         return np.sum(xf * xf) + 0.5 * np.sum(cs)
 
     rng = np.random.default_rng(31)
     x0 = np.array([0.6, 0.2], dtype=np.float64)
     U = rng.normal(scale=0.3, size=(6, 2))
-    g_cc = vt.grad(
+    g_cc = pg.grad(
         cond_custom_loss, argnums=(0, 1), dynamic_axes={0: {}, 1: {0: "T"}}, backend=backend
     )
     gx, gu = g_cc(x0, U)
@@ -266,15 +266,15 @@ def test_scan_with_cond_custom_vjp_nested_and_vmap(backend: str) -> None:
                 nxt = ci + alpha * ui
                 return nxt, np.sum(nxt * nxt)
 
-            c_end, sub_costs = vt.scan(inner_step, c, u_seq)
+            c_end, sub_costs = pg.scan(inner_step, c, u_seq)
             return c_end, np.sum(sub_costs)
 
-        xf, outer_costs = vt.scan(outer_step, x0_a, U_a)
+        xf, outer_costs = pg.scan(outer_step, x0_a, U_a)
         return np.sum(xf * xf) + np.sum(outer_costs)
 
     U_nested = rng.normal(scale=0.2, size=(4, 3, 2))
     alpha = np.array(0.25, dtype=np.float64)
-    g_nest = vt.grad(
+    g_nest = pg.grad(
         nested_loss,
         argnums=(0, 1, 2),
         dynamic_axes={0: {}, 1: {0: "T1", 1: "T2"}, 2: {}},
@@ -292,10 +292,10 @@ def test_scan_with_cond_custom_vjp_nested_and_vmap(backend: str) -> None:
     )
 
     def single_rollout(x0_i, U_i, gain):
-        return vt.scan(lambda c, u: (0.85 * c + gain * u, c + u), x0_i, U_i)
+        return pg.scan(lambda c, u: (0.85 * c + gain * u, c + u), x0_i, U_i)
 
-    batched_rollout = vt.jit(
-        lambda X0, Ub, g: vt.vmap(lambda xi, ui: single_rollout(xi, ui, g))(X0, Ub),
+    batched_rollout = pg.jit(
+        lambda X0, Ub, g: pg.vmap(lambda xi, ui: single_rollout(xi, ui, g))(X0, Ub),
         dynamic_axes={0: {0: "B"}, 1: {0: "B", 1: "T"}, 2: {}},
         backend=backend,
     )
@@ -313,12 +313,12 @@ def test_scan_with_cond_custom_vjp_nested_and_vmap(backend: str) -> None:
             np.testing.assert_allclose(ys_b[bi], rys, atol=1e-12)
 
     def vmap_scan_loss(X0, Ub, g):
-        fc_b, ys_b = vt.vmap(lambda xi, ui: single_rollout(xi, ui, g))(X0, Ub)
+        fc_b, ys_b = pg.vmap(lambda xi, ui: single_rollout(xi, ui, g))(X0, Ub)
         return np.sum(fc_b * fc_b) + 0.25 * np.sum(ys_b * ys_b)
 
     X0_s = rng.normal(size=(4, 2))
     U_s = rng.normal(size=(4, 5, 2))
-    g_vs = vt.grad(
+    g_vs = pg.grad(
         vmap_scan_loss,
         argnums=(0, 1, 2),
         dynamic_axes={0: {0: "B"}, 1: {0: "B"}, 2: {}},
@@ -356,7 +356,7 @@ def test_scan_rk4_mpc_solvers_native_fused_dynamic_horizon() -> None:
             x_next = x + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
             return x_next, x_next
 
-        return vt.scan(step, x0, U)
+        return pg.scan(step, x0, U)
 
     def mpc_obj(U):
         x_final, traj = rk4_rollout(U)
@@ -364,11 +364,11 @@ def test_scan_rk4_mpc_solvers_native_fused_dynamic_horizon() -> None:
         terminal = 200.0 * np.sum((x_final - x_goal) ** 2)
         return stage + terminal
 
-    solver = vt.LBFGS(mpc_obj, max_iter=250, gtol=1e-7)
+    solver = pg.LBFGS(mpc_obj, max_iter=250, gtol=1e-7)
     for t_len in (12, 24):
         u_init = np.zeros((t_len, 2), dtype=np.float64)
         res = solver.run(u_init)
-        assert res.status == vt.SolverStatus.CONVERGED
+        assert res.status == pg.SolverStatus.CONVERGED
         assert res.compile_count == 1
         assert res.execution_mode == "native_fused"
         assert res.ffi_calls == 1
@@ -384,10 +384,10 @@ def test_scan_rk4_mpc_solvers_native_fused_dynamic_horizon() -> None:
         x_final, _ = rk4_rollout(U)
         return x_final - x_goal
 
-    al_solver = vt.AugmentedLagrangian(mpc_effort, eq_fun=terminal_eq, max_iter=40, tol=1e-5)
+    al_solver = pg.AugmentedLagrangian(mpc_effort, eq_fun=terminal_eq, max_iter=40, tol=1e-5)
     for t_len in (15, 22):
         al_res = al_solver.run(np.zeros((t_len, 2), dtype=np.float64))
-        assert al_res.status == vt.SolverStatus.CONVERGED
+        assert al_res.status == pg.SolverStatus.CONVERGED
         assert al_res.execution_mode == "native_fused"
         assert al_res.python_callbacks == 0
         xf_al, _ = rk4_rollout(al_res.params)

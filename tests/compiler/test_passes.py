@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import numpy as np
 
-from vectro.compiler.ir.kernel_ir import (
+from pdgc.compiler.ir.kernel_ir import (
     BatchLoop,
     GatherWindowLoad,
     ScatterAddWindow,
 )
-from vectro.compiler.ir.tensor_ir import (
+from pdgc.compiler.ir.tensor_ir import (
     BatchPermutePayload,
     BroadcastPayload,
     ConcatInnerPayload,
@@ -29,7 +29,7 @@ from vectro.compiler.ir.tensor_ir import (
     TensorNode,
     TensorOp,
 )
-from vectro.compiler.passes import (
+from pdgc.compiler.passes import (
     cluster_graph,
     eliminate_cse_dce,
     fuse_cond_regions,
@@ -38,8 +38,8 @@ from vectro.compiler.passes import (
     run_dce,
     simplify_graph,
 )
-from vectro.compiler.runtime.llvm import compile_kernel_llvm
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.compiler.runtime.llvm import compile_kernel_llvm
+from pdgc.typing.shapes import HybridShape, SymDim
 
 
 def _add_node(

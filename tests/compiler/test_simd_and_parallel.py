@@ -10,8 +10,8 @@ import llvmlite.ir as ir
 import numpy as np
 import pytest
 
-import vectro as vt
-from vectro.compiler.ir import (
+import pdgc as pg
+from pdgc.compiler.ir import (
     BatchLoop,
     BufferSpec,
     CSCSparseAccum,
@@ -21,20 +21,20 @@ from vectro.compiler.ir import (
     ScalarNode,
     ScalarOp,
 )
-from vectro.compiler.ir import tensor_ir as tir
-from vectro.compiler.passes import optimize_and_lower
-from vectro.compiler.runtime.llvm import _solver_common as sc
-from vectro.compiler.runtime.llvm._ir_kit import WorkspaceLayoutBuilder, align64
-from vectro.compiler.runtime.llvm._simd_emit import detect_simd_width
-from vectro.compiler.runtime.llvm.engine import (
+from pdgc.compiler.ir import tensor_ir as tir
+from pdgc.compiler.passes import optimize_and_lower
+from pdgc.compiler.runtime.llvm import _solver_common as sc
+from pdgc.compiler.runtime.llvm._ir_kit import WorkspaceLayoutBuilder, align64
+from pdgc.compiler.runtime.llvm._simd_emit import detect_simd_width
+from pdgc.compiler.runtime.llvm.engine import (
     LLVMJITEngine,
     compile_kernel_llvm,
     compile_module_function,
 )
-from vectro.compiler.runtime.llvm.kernel_emit import emit_kernel_module, has_range_entry
-from vectro.compiler.runtime.parallel import dispatch_range_chunks, partition_aligned_ranges
-from vectro.exceptions import VectroBoundsError
-from vectro.typing.shapes import DimExpr, HybridShape, SymDim
+from pdgc.compiler.runtime.llvm.kernel_emit import emit_kernel_module, has_range_entry
+from pdgc.compiler.runtime.parallel import dispatch_range_chunks, partition_aligned_ranges
+from pdgc.exceptions import PDGCBoundsError
+from pdgc.typing.shapes import DimExpr, HybridShape, SymDim
 
 
 def _add(
@@ -121,9 +121,9 @@ def _build_fma_and_reduce_ir(dtype: np.dtype, name: str) -> tuple[KernelIR, SymD
 def test_simd_assembly_and_parity_batch_matmul_and_solver_ops(np_dt: type[np.floating]) -> None:
     dt = np.dtype(np_dt)
     tol = 1e-13 if dt == np.dtype(np.float64) else 1e-5
-    vt.reset_config()
+    pg.reset_config()
     try:
-        vt.config.update("enable_simd", True)
+        pg.config.update("enable_simd", True)
         assert detect_simd_width(dt) >= 2
         mod_sv = _emit_solver_ops_module("sv_ops", dt)
         _assert_has_vector_instructions(_emit_opt_assembly(mod_sv))
@@ -142,7 +142,7 @@ def test_simd_assembly_and_parity_batch_matmul_and_solver_ops(np_dt: type[np.flo
         k_b_simd, k_mm_simd = compile_kernel_llvm(kir_b), compile_kernel_llvm(kir_mm)
         addr_sv_simd, _h1 = compile_module_function(mod_sv, "sv_ops")
 
-        vt.config.update("enable_simd", False)
+        pg.config.update("enable_simd", False)
         assert detect_simd_width(dt) == 1
         k_b_scalar, k_mm_scalar = compile_kernel_llvm(kir_b), compile_kernel_llvm(kir_mm)
         mod_sc = _emit_solver_ops_module("sv_ops_sc", dt)
@@ -180,7 +180,7 @@ def test_simd_assembly_and_parity_batch_matmul_and_solver_ops(np_dt: type[np.flo
         np.testing.assert_allclose(mm1, mm2, rtol=tol, atol=tol)
         np.testing.assert_allclose(mm1, a_mm @ b_mm_v, rtol=tol, atol=tol)
     finally:
-        vt.reset_config()
+        pg.reset_config()
 
 
 def test_multithreaded_range_dispatch_and_concurrent_same_kernel() -> None:
@@ -212,7 +212,7 @@ def test_multithreaded_range_dispatch_and_concurrent_same_kernel() -> None:
     kir_ch = optimize_and_lower(tir.TensorGraph(nodes=ch_n), (co,), name="mt_ch")
     assert all(has_range_entry(k) for k in (kir, kir_mm, kir_lu, kir_ch))
 
-    vt.reset_config()
+    pg.reset_config()
     try:
         k_fma, k_mm = compile_kernel_llvm(kir), compile_kernel_llvm(kir_mm)
         k_lu, k_ch = compile_kernel_llvm(kir_lu), compile_kernel_llvm(kir_ch)
@@ -221,9 +221,9 @@ def test_multithreaded_range_dispatch_and_concurrent_same_kernel() -> None:
         rng = np.random.default_rng(123)
         for batch in (0, 1, 17, 255, 256, 1024, 4096):
             xv, yv = rng.standard_normal(batch), rng.standard_normal(batch)
-            with vt.thread_limits(1):
+            with pg.thread_limits(1):
                 (r1,) = k_fma.call([xv, yv], {b: batch})
-            with vt.thread_limits(4):
+            with pg.thread_limits(4):
                 (r4,) = k_fma.call([xv, yv], {b: batch})
             np.testing.assert_array_equal(r1, r4)
             np.testing.assert_allclose(r4, xv * yv + xv, rtol=1e-13, atol=1e-13)
@@ -232,11 +232,11 @@ def test_multithreaded_range_dispatch_and_concurrent_same_kernel() -> None:
         raw = rng.standard_normal((300, 4, 4))
         spd = np.einsum("bij,bkj->bik", raw, raw) + np.eye(4)[None] * 2.0
         rhs = rng.standard_normal((300, 4, 2))
-        with vt.thread_limits(1):
+        with pg.thread_limits(1):
             (mm1,) = k_mm.call([am, bm], {b: 517})
             (lu1,) = k_lu.call([spd, rhs], {b: 300})
             (ch1,) = k_ch.call([spd], {b: 300})
-        with vt.thread_limits(4):
+        with pg.thread_limits(4):
             (mm4,) = k_mm.call([am, bm], {b: 517})
             (lu4,) = k_lu.call([spd, rhs], {b: 300})
             (ch4,) = k_ch.call([spd], {b: 300})
@@ -248,7 +248,7 @@ def test_multithreaded_range_dispatch_and_concurrent_same_kernel() -> None:
             sz = 300 + tid * 37
             lrng = np.random.default_rng(1000 + tid)
             lx, ly = lrng.standard_normal(sz), lrng.standard_normal(sz)
-            with vt.thread_limits(4):
+            with pg.thread_limits(4):
                 (res,) = k_fma.call([lx, ly], {b: sz})
             return bool(np.allclose(res, lx * ly + lx, rtol=1e-13, atol=1e-13))
 
@@ -266,14 +266,14 @@ def test_multithreaded_range_dispatch_and_concurrent_same_kernel() -> None:
         )
         idx_arr = np.zeros(512, dtype=np.int32)
         idx_arr[450] = 512
-        with vt.thread_limits(4), pytest.raises(VectroBoundsError):
+        with pg.thread_limits(4), pytest.raises(PDGCBoundsError):
             k_g.call([np.ones(512), idx_arr], {b: 512})
 
         assert partition_aligned_ranges(257, 4, 4) == [(0, 68), (68, 132), (132, 196), (196, 257)]
-        with vt.thread_limits(4):
+        with pg.thread_limits(4):
             assert dispatch_range_chunks(512, 4, lambda s, e: 2 if s > 0 else 0) == 2
     finally:
-        vt.reset_config()
+        pg.reset_config()
 
 
 def test_disk_object_cache_hit_miss_and_default_disabled(
@@ -288,14 +288,14 @@ def test_disk_object_cache_hit_miss_and_default_disabled(
     out = _add(nodes, op.ELEMENTWISE, (s, a), sh, f64, ew(ScalarOp.ADD))
     kir = optimize_and_lower(tir.TensorGraph(nodes=nodes), (out,), name="disk_cache_k")
 
-    vt.reset_config()
+    pg.reset_config()
     try:
-        assert vt.config.get("compilation_cache_dir") is None
+        assert pg.config.get("compilation_cache_dir") is None
         k_off = LLVMJITEngine().compile_kernel(kir)
         assert not k_off.from_disk_cache and list(tmp_path.iterdir()) == []
 
-        vt.config.update("compilation_cache_dir", str(tmp_path))
-        vt.config.update("persistent_cache_min_compile_time_secs", 0.0)
+        pg.config.update("compilation_cache_dir", str(tmp_path))
+        pg.config.update("persistent_cache_min_compile_time_secs", 0.0)
 
         eng1 = LLVMJITEngine()
         k1 = eng1.compile_kernel(kir)
@@ -315,14 +315,14 @@ def test_disk_object_cache_hit_miss_and_default_disabled(
 
         rng = np.random.default_rng(99)
         xv, yv = rng.standard_normal(512), rng.standard_normal(512)
-        with vt.thread_limits(1):
+        with pg.thread_limits(1):
             (r1,), (r2,) = k1.call([xv, yv], {b: 512}), k2.call([xv, yv], {b: 512})
-        with vt.thread_limits(4):
+        with pg.thread_limits(4):
             (r2_mt,) = k2.call([xv, yv], {b: 512})
         np.testing.assert_array_equal(r1, r2)
         np.testing.assert_array_equal(r1, r2_mt)
     finally:
-        vt.reset_config()
+        pg.reset_config()
 
 
 def test_csc_sparse_accum_and_workspace_layout_builder() -> None:
@@ -357,7 +357,7 @@ def test_csc_sparse_accum_and_workspace_layout_builder() -> None:
     empty_in = [np.empty((0, 4), dtype=f64), np.empty((0, 4), dtype=i32)]
     (h_empty,) = kern.call(empty_in, {nnz: 5, e: 0})
     np.testing.assert_array_equal(h_empty, np.zeros(5, dtype=f64))
-    with pytest.raises(VectroBoundsError):
+    with pytest.raises(PDGCBoundsError):
         kern.call([vals[:1], np.array([[0, 5, 1, 0]], dtype=i32)], {nnz: 5, e: 1})
 
     layout = (

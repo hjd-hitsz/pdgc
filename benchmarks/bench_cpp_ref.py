@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-import vectro as vt
+import pdgc as pg
 from examples.batched_local_ik import (
     build_batched_ik_scenario,
     make_batched_newton_ik_solver,
@@ -35,7 +35,7 @@ def run_cpp_ref_suite(repeats: int = 7) -> tuple[dict[str, Any], float]:
     total_chk = 0.0
     results: list[dict[str, Any]] = []
 
-    with tempfile.TemporaryDirectory(prefix="vectro_cpp_ref_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="pdgc_cpp_ref_") as tmp_dir:
         tmp = Path(tmp_dir)
         sc = build_batched_ik_scenario(512, seed=123)
         sc.q_init.astype(np.float64).tofile(tmp / "q0.bin")
@@ -60,7 +60,7 @@ def run_cpp_ref_suite(repeats: int = 7) -> tuple[dict[str, Any], float]:
         t0 = time.perf_counter()
         bn.compile(sc.q_init, sc.target_pose, sc.q_nom, sc.link_lengths)
         bn_compile_ms = (time.perf_counter() - t0) * 1000.0
-        with vt.thread_limits(1):
+        with pg.thread_limits(1):
             vt_ik = measure_callable(
                 "cpp_cmp_vt_ik_B512",
                 lambda: solve_batched_ik_scenario(bn, sc),
@@ -74,19 +74,19 @@ def run_cpp_ref_suite(repeats: int = 7) -> tuple[dict[str, Any], float]:
         results.append(
             {
                 "workload": "batched_4dof_ik_newton_B512",
-                "vectro": stat_to_dict(vt_ik),
+                "pdgc": stat_to_dict(vt_ik),
                 "cpp_median_ms": float(med),
                 "cpp_iqr_ms": float(p75 - p25),
                 "cpp_iters": int(ik_cpp_out["iters"]),
                 "cpp_value": float(ik_cpp_out["value"]),
                 "cpp_checksum": float(ik_cpp_out["checksum"]),
-                "ratio_vectro_over_cpp": ratio_ik,
+                "ratio_pdgc_over_cpp": ratio_ik,
             }
         )
         print(
-            f"  IK Newton B=512 (1T): vectro={fmt_stat(vt_ik)} mode={vt_ik.execution_mode} "
+            f"  IK Newton B=512 (1T): pdgc={fmt_stat(vt_ik)} mode={vt_ik.execution_mode} "
             f"ffi={vt_ik.ffi_calls} | C++={fmt_time(float(med))} "
-            f"(IQR {fmt_time(float(p75 - p25)).strip()}) | vt/cpp={ratio_ik:.2f}x | "
+            f"(IQR {fmt_time(float(p75 - p25)).strip()}) | pg/cpp={ratio_ik:.2f}x | "
             f"chk={vt_ik.checksum:.4f}/{ik_cpp_out['checksum']:.4f}"
         )
 
@@ -109,8 +109,8 @@ def run_cpp_ref_suite(repeats: int = 7) -> tuple[dict[str, Any], float]:
         ros_arr = np.asarray(ros_cpp_out["samples_ms"], dtype=np.float64)
         p25r, medr, p75r = np.percentile(ros_arr, [25.0, 50.0, 75.0])
 
-        opts = vt.SolverOptions(max_iter=4000, tol=1e-6, gtol=1e-6, backend="llvm")
-        lbfgs = vt.LBFGS(
+        opts = pg.SolverOptions(max_iter=4000, tol=1e-6, gtol=1e-6, backend="llvm")
+        lbfgs = pg.LBFGS(
             _rosenbrock_obj, history_size=10, line_search="backtracking", options=opts
         )
         t0 = time.perf_counter()
@@ -129,20 +129,20 @@ def run_cpp_ref_suite(repeats: int = 7) -> tuple[dict[str, Any], float]:
         results.append(
             {
                 "workload": "rosenbrock_lbfgs_N500",
-                "vectro": stat_to_dict(vt_ros),
+                "pdgc": stat_to_dict(vt_ros),
                 "cpp_median_ms": float(medr),
                 "cpp_iqr_ms": float(p75r - p25r),
                 "cpp_iters": int(ros_cpp_out["iters"]),
                 "cpp_value": float(ros_cpp_out["value"]),
                 "cpp_checksum": float(ros_cpp_out["checksum"]),
-                "ratio_vectro_over_cpp": ratio_ros,
+                "ratio_pdgc_over_cpp": ratio_ros,
             }
         )
         print(
-            f"  Rosenbrock N=500 LBFGS: vectro={fmt_stat(vt_ros)} it={vt_ros.iters:4d} "
+            f"  Rosenbrock N=500 LBFGS: pdgc={fmt_stat(vt_ros)} it={vt_ros.iters:4d} "
             f"mode={vt_ros.execution_mode} ffi={vt_ros.ffi_calls} | "
             f"C++={fmt_time(float(medr))} (IQR {fmt_time(float(p75r - p25r)).strip()}) "
-            f"it={ros_cpp_out['iters']:4d} | vt/cpp={ratio_ros:.2f}x | "
+            f"it={ros_cpp_out['iters']:4d} | pg/cpp={ratio_ros:.2f}x | "
             f"chk={vt_ros.checksum:.4f}/{ros_cpp_out['checksum']:.4f}"
         )
 

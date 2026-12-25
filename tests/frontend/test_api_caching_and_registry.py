@@ -7,20 +7,20 @@ from typing import Any
 import llvmlite.ir as ir
 import numpy as np
 
-import vectro as vt
-from vectro.compiler.autodiff._graph_ops import GraphEmitter
-from vectro.compiler.autodiff._scalar_jvp import emit_scalar_jvp
-from vectro.compiler.autodiff._scalar_vjp import emit_scalar_vjp
-from vectro.compiler.ir.kernel_ir import ScalarGraph, ScalarNode
-from vectro.compiler.ir.op_registry import scalar_op_specs
-from vectro.compiler.ir.tensor_ir import ElementwisePayload, ScalarOp, TensorGraph, TensorOp
-from vectro.compiler.runtime._scalar_eval import apply_elementwise_op
-from vectro.compiler.runtime.llvm.scalar_emit import emit_scalar_graph
-from vectro.frontend import DimInference, GraphBuilder
-from vectro.frontend.api import TransformCache
-from vectro.frontend.ops.elementwise import dispatch_ufunc
-from vectro.testing import assert_allclose_tree, check_jvp, check_vjp
-from vectro.typing.shapes import HybridShape, SymDim
+import pdgc as pg
+from pdgc.compiler.autodiff._graph_ops import GraphEmitter
+from pdgc.compiler.autodiff._scalar_jvp import emit_scalar_jvp
+from pdgc.compiler.autodiff._scalar_vjp import emit_scalar_vjp
+from pdgc.compiler.ir.kernel_ir import ScalarGraph, ScalarNode
+from pdgc.compiler.ir.op_registry import scalar_op_specs
+from pdgc.compiler.ir.tensor_ir import ElementwisePayload, ScalarOp, TensorGraph, TensorOp
+from pdgc.compiler.runtime._scalar_eval import apply_elementwise_op
+from pdgc.compiler.runtime.llvm.scalar_emit import emit_scalar_graph
+from pdgc.frontend import DimInference, GraphBuilder
+from pdgc.frontend.api import TransformCache
+from pdgc.frontend.ops.elementwise import dispatch_ufunc
+from pdgc.testing import assert_allclose_tree, check_jvp, check_vjp
+from pdgc.typing.shapes import HybridShape, SymDim
 
 
 def test_scalar_op_four_layer_completeness() -> None:
@@ -156,7 +156,7 @@ def test_vjp_jvp_zero_recompilation_and_pullback_reuse() -> None:
         xv = rng.standard_normal((batch, 3))
         ct1 = rng.standard_normal((batch, 2))
         ct2 = rng.standard_normal((batch, 2))
-        y, pull = vt.vjp(vec_fn, xv, static_argnames=("scale",), backend="llvm")
+        y, pull = pg.vjp(vec_fn, xv, static_argnames=("scale",), backend="llvm")
         g1 = pull(ct1)
         g2 = pull(ct2)
         assert y.shape == (batch, 2)
@@ -164,7 +164,7 @@ def test_vjp_jvp_zero_recompilation_and_pullback_reuse() -> None:
         if batch == 4:
             check_vjp(
                 vec_fn,
-                lambda z, c: vt.vjp(vec_fn, z, static_argnames=("scale",), backend="llvm")[1](c)[0],
+                lambda z, c: pg.vjp(vec_fn, z, static_argnames=("scale",), backend="llvm")[1](c)[0],
                 xv,
                 ct1,
             )
@@ -176,12 +176,12 @@ def test_vjp_jvp_zero_recompilation_and_pullback_reuse() -> None:
     for idx, batch in enumerate((1, 4, 16, 64, 0)):
         xv = rng.standard_normal((batch, 3))
         tv = rng.standard_normal((batch, 3))
-        y, dy = vt.jvp(vec_fn, (xv,), (tv,), static_argnames=("scale",), backend="llvm")
+        y, dy = pg.jvp(vec_fn, (xv,), (tv,), static_argnames=("scale",), backend="llvm")
         assert y.shape == (batch, 2) and dy.shape == (batch, 2)
         if batch == 4:
             check_jvp(
                 vec_fn,
-                lambda z, dz: vt.jvp(
+                lambda z, dz: pg.jvp(
                     vec_fn, (z,), (dz,), static_argnames=("scale",), backend="llvm"
                 )[1],
                 xv,
@@ -191,28 +191,28 @@ def test_vjp_jvp_zero_recompilation_and_pullback_reuse() -> None:
         assert TransformCache.stats().hits - h1 >= idx
 
     x_s = rng.standard_normal((5, 3))
-    y_def, _ = vt.vjp(vec_fn, x_s, 1.5, static_argnums=(1,), backend="llvm")
-    y_alt, _ = vt.vjp(vec_fn, x_s, 2.5, static_argnums=(1,), backend="llvm")
+    y_def, _ = pg.vjp(vec_fn, x_s, 1.5, static_argnums=(1,), backend="llvm")
+    y_alt, _ = pg.vjp(vec_fn, x_s, 2.5, static_argnums=(1,), backend="llvm")
     assert not np.allclose(y_def, y_alt)
     assert TransformCache.compile_count() - c1 == 3
 
-    y_f32, pull_f32 = vt.vjp(vec_fn, x_s.astype(np.float32), backend="llvm")
+    y_f32, pull_f32 = pg.vjp(vec_fn, x_s.astype(np.float32), backend="llvm")
     assert y_f32.dtype == np.dtype(np.float32)
     assert pull_f32(np.ones_like(y_f32))[0].dtype == np.dtype(np.float32)
     assert TransformCache.compile_count() - c1 == 4
 
 
 def test_bounded_lru_eviction() -> None:
-    vt.reset_config()
+    pg.reset_config()
     TransformCache.clear()
     rng = np.random.default_rng(202)
     try:
-        vt.config.update("cache_max_entries", 2)
+        pg.config.update("cache_max_entries", 2)
 
         def fn(x: np.ndarray) -> np.ndarray:
             return np.sum(x * x + np.sin(x), axis=-1)
 
-        jit_fn = vt.jit(fn, backend="llvm")
+        jit_fn = pg.jit(fn, backend="llvm")
         x2 = rng.standard_normal((4, 2))
         x3 = rng.standard_normal((4, 3))
         x4 = rng.standard_normal((4, 4))
@@ -237,9 +237,9 @@ def test_bounded_lru_eviction() -> None:
         assert jit_fn.cache.stats.evictions == 2
         assert jit_fn.compile_count == 4
 
-        y2, p2 = vt.vjp(fn, x2, backend="llvm")
-        y3, _ = vt.vjp(fn, x3, backend="llvm")
-        y4, _ = vt.vjp(fn, x4, backend="llvm")
+        y2, p2 = pg.vjp(fn, x2, backend="llvm")
+        y3, _ = pg.vjp(fn, x3, backend="llvm")
+        y4, _ = pg.vjp(fn, x4, backend="llvm")
         assert_allclose_tree(y2, fn(x2), rtol=1e-12, atol=1e-12)
         assert_allclose_tree(y3, fn(x3), rtol=1e-12, atol=1e-12)
         assert_allclose_tree(y4, fn(x4), rtol=1e-12, atol=1e-12)
@@ -247,7 +247,7 @@ def test_bounded_lru_eviction() -> None:
         assert TransformCache.stats().evictions >= 1
         assert p2(np.ones_like(y2))[0].shape == x2.shape
     finally:
-        vt.reset_config()
+        pg.reset_config()
         TransformCache.clear()
 
 
@@ -265,8 +265,8 @@ def test_eight_thread_concurrency_stress() -> None:
     def vector_map(x: np.ndarray) -> np.ndarray:
         return x * x + np.sin(x)
 
-    jit_fn = vt.jit(vector_map, backend="llvm")
-    vg_fn = vt.value_and_grad(scalar_energy, backend="llvm")
+    jit_fn = pg.jit(vector_map, backend="llvm")
+    vg_fn = pg.value_and_grad(scalar_energy, backend="llvm")
     barrier = threading.Barrier(8)
     vjp_start = TransformCache.compile_count()
 
@@ -286,10 +286,10 @@ def test_eight_thread_concurrency_stress() -> None:
             val, grad = vg_fn(x)
             assert_allclose_tree(val, exp_val, rtol=1e-12, atol=1e-12)
             assert_allclose_tree(grad, exp_grad, rtol=1e-12, atol=1e-12)
-            yv, pull = vt.vjp(vector_map, x, backend="llvm")
+            yv, pull = pg.vjp(vector_map, x, backend="llvm")
             assert_allclose_tree(yv, exp_vec, rtol=1e-12, atol=1e-12)
             assert_allclose_tree(pull(ct)[0], exp_vjp, rtol=1e-12, atol=1e-12)
-            yj, dj = vt.jvp(vector_map, (x,), (v,), backend="llvm")
+            yj, dj = pg.jvp(vector_map, (x,), (v,), backend="llvm")
             assert_allclose_tree(yj, exp_vec, rtol=1e-12, atol=1e-12)
             assert_allclose_tree(dj, exp_jvp, rtol=1e-12, atol=1e-12)
 

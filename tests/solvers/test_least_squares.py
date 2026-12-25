@@ -5,8 +5,8 @@ import pytest
 from scipy import optimize as sp_opt
 from scipy import sparse as sp_sparse
 
-from vectro.solvers.base import SolverOptions
-from vectro.solvers.least_squares import GaussNewton, LevenbergMarquardt
+from pdgc.solvers.base import SolverOptions
+from pdgc.solvers.least_squares import GaussNewton, LevenbergMarquardt
 
 
 def _exp_model_res(params: np.ndarray, t: np.ndarray, y: np.ndarray) -> np.ndarray:

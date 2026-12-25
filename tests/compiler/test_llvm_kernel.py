@@ -5,7 +5,7 @@ import ctypes
 import numpy as np
 import pytest
 
-from vectro.compiler.ir.tensor_ir import (
+from pdgc.compiler.ir.tensor_ir import (
     BatchPermutePayload,
     CholeskyPayload,
     ConcatInnerPayload,
@@ -33,11 +33,11 @@ from vectro.compiler.ir.tensor_ir import (
     TensorOp,
     TrsmPayload,
 )
-from vectro.compiler.passes import optimize_and_lower
-from vectro.compiler.runtime.abi import CompiledKernel
-from vectro.compiler.runtime.llvm import compile_kernel_llvm
-from vectro.exceptions import VectroBoundsError, VectroCompileError, VectroError
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.compiler.passes import optimize_and_lower
+from pdgc.compiler.runtime.abi import CompiledKernel
+from pdgc.compiler.runtime.llvm import compile_kernel_llvm
+from pdgc.exceptions import PDGCBoundsError, PDGCCompileError, PDGCError
+from pdgc.typing.shapes import HybridShape, SymDim
 
 
 def _add(
@@ -235,7 +235,7 @@ def test_short_circuit_cond_and_opaque_c_callbacks() -> None:
     bx = _add(bn, TensorOp.INPUT, (), sh, f64, InputPayload("x", 0, 0))
     bo_n = _add(bn, TensorOp.OPAQUE_CALL, (bx,), sh, f64, OpaqueCallPayload(bad_op, 1, 0))
     bkir = optimize_and_lower(TensorGraph(nodes=bn), (bo_n,), name="no_c_addr")
-    with pytest.raises(VectroCompileError):
+    with pytest.raises(PDGCCompileError):
         compile_kernel_llvm(bkir)
 
 
@@ -334,7 +334,7 @@ def test_small_linalg_stages_matmul_cholesky_trsm_lu_solve(n_mat: int) -> None:
         np.testing.assert_allclose(o_luv, exp_luv, rtol=1e-10, atol=1e-10)
 
     bad_spd = -np.eye(n_mat)[None, :, :]
-    with pytest.raises(VectroError):
+    with pytest.raises(PDGCError):
         kernel.call(
             [bad_spd, np.eye(n_mat)[None, :, :], np.ones((1, n_mat, 2)), np.ones((1, n_mat))],
             {b: 1},
@@ -464,10 +464,10 @@ def test_sparse_block_accum_nonzero_scatter_and_bounds_errors() -> None:
     np.testing.assert_allclose(o_h, exp_h)
     np.testing.assert_allclose(o_g, exp_sc[c_arr])
 
-    with pytest.raises(VectroBoundsError):
+    with pytest.raises(PDGCBoundsError):
         bad_r = np.array([-1, 0, 0, 0], dtype=np.int32)
         kernel.call([ig, bad_r, c_arr, vg_arr, vh_arr], {n: 4, e: 4})
-    with pytest.raises(VectroBoundsError):
+    with pytest.raises(PDGCBoundsError):
         bad_c = np.array([0, 4, 0, 0], dtype=np.int32)
         kernel.call([ig, r_arr, bad_c, vg_arr, vh_arr], {n: 4, e: 4})
 
@@ -483,9 +483,9 @@ def test_sparse_block_accum_nonzero_scatter_and_bounds_errors() -> None:
         GatherWindowPayload(width=4, offset=-1),
     )
     wkern = compile_kernel_llvm(optimize_and_lower(TensorGraph(nodes=wn), (wg,), name="w_bnd"))
-    with pytest.raises(VectroBoundsError):
+    with pytest.raises(PDGCBoundsError):
         wkern.call([np.zeros((5, 2)), np.array([0], dtype=np.int32)], {n: 5, e: 1})
-    with pytest.raises(VectroBoundsError):
+    with pytest.raises(PDGCBoundsError):
         wkern.call([np.zeros((5, 2)), np.array([3], dtype=np.int32)], {n: 5, e: 1})
     tbl_ok = np.arange(10, dtype=np.float64).reshape(5, 2)
     (ok_w,) = wkern.call([tbl_ok, np.array([1, 2], dtype=np.int32)], {n: 5, e: 2})

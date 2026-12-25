@@ -1,10 +1,10 @@
 # Sparse QDLDL & Native Solver Fusion (`v0.1.0`)
 
-`vectro` eliminates per-iteration Python/FFI overhead by fusing compiled oracle evaluation, automatic differentiation, linear algebra, and solver outer loops inside a single LLVM module whenever possible.
+`PDGC` eliminates per-iteration Python/FFI overhead by fusing compiled oracle evaluation, automatic differentiation, linear algebra, and solver outer loops inside a single LLVM module whenever possible.
 
 ## 1. Single-Module Fusion & Honest `SolverResult` Telemetry
 
-`SolverResult` (`src/vectro/solvers/base.py`) and `NativeSolveOutput` (`src/vectro/solvers/protocol.py`) expose explicit execution telemetry:
+`SolverResult` (`src/pdgc/solvers/base.py`) and `NativeSolveOutput` (`src/pdgc/solvers/protocol.py`) expose explicit execution telemetry:
 
 | Field | Semantics |
 | --- | --- |
@@ -27,23 +27,23 @@ flowchart LR
 
 For factor-graph and trajectory-optimization problems with dynamic vertex count `V` and edge/factor count `E`:
 
-1. **Sparsity discovery (`discover_sparse_gn_structure` in `src/vectro/compiler/passes/sparse_pattern.py`)**: traces residual graphs with a single dynamic vertex-batched decision variable `V` (`x_shape = (V, d_x)`) and indirect accesses (`direct`, `GATHER`, `GATHER_WINDOW`) to produce a `SparseGNPlan` (`src/vectro/compiler/passes/_sparse_symbolic.py`) describing per-term local block connectivity.
+1. **Sparsity discovery (`discover_sparse_gn_structure` in `src/pdgc/compiler/passes/sparse_pattern.py`)**: traces residual graphs with a single dynamic vertex-batched decision variable `V` (`x_shape = (V, d_x)`) and indirect accesses (`direct`, `GATHER`, `GATHER_WINDOW`) to produce a `SparseGNPlan` (`src/pdgc/compiler/passes/_sparse_symbolic.py`) describing per-term local block connectivity.
 2. **Local block Jacobians & normal-equation kernels (`build_sparse_gn_kernel_ir`, `build_sparse_cost_kernel_ir`)**: each dynamic residual term differentiates only with respect to its local gathered variable blocks (`jacrev_graph` or `jacfwd_graph`) and accumulates cost, gradient (`DirectStore`/`ScatterAdd`/`ScatterAddWindow`), and local upper-triangular $J_e^\top J_e$ entries inside a fused `BatchLoop` without materializing a dense global $N \times N$ matrix.
-3. **1D upper-triangular CSC assembly (`CSCSparseAccum`)**: defined in `src/vectro/compiler/ir/kernel_ir.py` (`buf_name`, `scatter_map_buf`, `map_dim_map`, `block_nnz`, `dtype`, `node_ids`). Each edge scatters its local upper-triangular nonzeros directly into the flat CSC `H_data` array in $O(\text{nnz})$ using a precomputed `scatter_map_buf`. `KernelIR.gather_bounds()` validates every map entry against the 1D output buffer dimension before execution, raising `VectroBoundsError` on violation.
+3. **1D upper-triangular CSC assembly (`CSCSparseAccum`)**: defined in `src/pdgc/compiler/ir/kernel_ir.py` (`buf_name`, `scatter_map_buf`, `map_dim_map`, `block_nnz`, `dtype`, `node_ids`). Each edge scatters its local upper-triangular nonzeros directly into the flat CSC `H_data` array in $O(\text{nnz})$ using a precomputed `scatter_map_buf`. `KernelIR.gather_bounds()` validates every map entry against the 1D output buffer dimension before execution, raising `PDGCBoundsError` on violation.
 
 ## 3. RCM Ordering & In-Module LLVM QDLDL Architecture
 
 The sparse direct and iterative linear-solver paths avoid external C/C++ SuiteSparse dependencies by pairing SciPy symbolic preprocessing with in-module LLVM numeric kernels:
 
-1. **Bandwidth ordering & symbolic cache (`analyze_sparse_pattern` in `_sparse_symbolic.py`)**: computes a fill-reducing vertex permutation via `scipy.sparse.csgraph.reverse_cuthill_mckee` on the block adjacency graph and maps local upper-triangular entries into per-term `scatter_maps`. `build_native_lm_sparse_runner` (`src/vectro/solvers/_native_lm_runner.py`) caches `SymbolicSparseFactor` instances per topology key (`ShapePolyCache(max_entries=16)`), re-running symbolic analysis only when graph topology changes.
+1. **Bandwidth ordering & symbolic cache (`analyze_sparse_pattern` in `_sparse_symbolic.py`)**: computes a fill-reducing vertex permutation via `scipy.sparse.csgraph.reverse_cuthill_mckee` on the block adjacency graph and maps local upper-triangular entries into per-term `scatter_maps`. `build_native_lm_sparse_runner` (`src/pdgc/solvers/_native_lm_runner.py`) caches `SymbolicSparseFactor` instances per topology key (`ShapePolyCache(max_entries=16)`), re-running symbolic analysis only when graph topology changes.
 2. **QDLDL symbolic factorization (`qdldl_symbolic` in `_sparse_symbolic.py`)**: computes elimination tree (`etree`), per-column nonzero counts (`Lnz`), and CSC factor pointers/indices (`Lp`, `Li`) once per sparsity pattern.
 3. **In-module LLVM QDLDL & sparse PCG (`_sparse_ldl_emit.py`, `_solver_lm_pcg.py`, `_solver_lm.py`)**: `emit_lm_sparse_module` fuses the sparse Gauss-Newton oracle (`__oracle_sparse_gn`), cost oracle (`__oracle_sparse_c`), numeric $L D L^\top$ factorization & triangular solve (`emit_qdldl_factor_fn`, `emit_qdldl_solve_fn`), symmetric CSC SpMV + Jacobi-preconditioned CG (`emit_csc_sym_spmv_fn`, `emit_csc_sym_pcg_fn`), and the outer LM/GN loop inside a single LLVM module over 64-byte aligned workspace slices.
 4. **Non-SPD pivot rejection**: during QDLDL factorization, any diagonal pivot $D_k \le \varepsilon$ (or non-finite value) aborts the trial step cleanly inside the LLVM module so damped Levenberg-Marquardt / Gauss-Newton increases damping $\lambda$ and retries without returning to Python.
-5. **Fallback Python sparse solver**: `SparseLinearSolver` (`src/vectro/solvers/linear/sparse.py`) provides the SciPy `splu` + diagonal regularization path used when running in `compiled_oracle` / `python_fallback` mode (e.g., bounded least squares, `backend="interpreter"`, or residuals outside `discover_sparse_gn_structure`).
+5. **Fallback Python sparse solver**: `SparseLinearSolver` (`src/pdgc/solvers/linear/sparse.py`) provides the SciPy `splu` + diagonal regularization path used when running in `compiled_oracle` / `python_fallback` mode (e.g., bounded least squares, `backend="interpreter"`, or residuals outside `discover_sparse_gn_structure`).
 
 ## 4. Solver Fusion Matrix (12 Exported Solvers)
 
-All 12 concrete solvers exported from `src/vectro/solvers/__init__.py` call `run_native_if_available(...)`. `DefaultOracleCompiler` (`src/vectro/solvers/_compiler_bridge.py`, `_bridge_constrained.py`) attaches native fused runners to 11 primary solvers as follows:
+All 12 concrete solvers exported from `src/pdgc/solvers/__init__.py` call `run_native_if_available(...)`. `DefaultOracleCompiler` (`src/pdgc/solvers/_compiler_bridge.py`, `_bridge_constrained.py`) attaches native fused runners to 11 primary solvers as follows:
 
 | Solver | Module | Required Oracles | Default LLVM Path | Native Module Emitter |
 | --- | --- | --- | --- | --- |

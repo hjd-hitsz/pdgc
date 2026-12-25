@@ -5,23 +5,23 @@ from typing import Any
 import numpy as np
 import pytest
 
-import vectro as vt
+import pdgc as pg
 
 
 def _all_solvers() -> list[type[Any]]:
     return [
-        vt.LBFGS,
-        vt.LBFGSB,
-        vt.BFGS,
-        vt.BatchedBFGS,
-        vt.DenseNewton,
-        vt.BatchedNewton,
-        vt.NewtonCG,
-        vt.TrustRegionNewtonCG,
-        vt.GaussNewton,
-        vt.LevenbergMarquardt,
-        vt.AugmentedLagrangian,
-        vt.SQP,
+        pg.LBFGS,
+        pg.LBFGSB,
+        pg.BFGS,
+        pg.BatchedBFGS,
+        pg.DenseNewton,
+        pg.BatchedNewton,
+        pg.NewtonCG,
+        pg.TrustRegionNewtonCG,
+        pg.GaussNewton,
+        pg.LevenbergMarquardt,
+        pg.AugmentedLagrangian,
+        pg.SQP,
     ]
 
 
@@ -40,7 +40,7 @@ def test_all_solvers_accept_direct_option_kwargs(solver_cls: type[Any]) -> None:
         ftol=4e-6,
         backend="interpreter",
     )
-    assert solver.options == vt.SolverOptions(
+    assert solver.options == pg.SolverOptions(
         max_iter=12,
         tol=1e-4,
         gtol=2e-4,
@@ -51,15 +51,15 @@ def test_all_solvers_accept_direct_option_kwargs(solver_cls: type[Any]) -> None:
 
 
 def test_direct_option_tol_maps_to_gtol_and_conflicts_fail_fast() -> None:
-    solver = vt.LBFGS(_quad, max_iter=20, tol=1e-4)
+    solver = pg.LBFGS(_quad, max_iter=20, tol=1e-4)
     assert solver.options.max_iter == 20
     assert solver.options.tol == 1e-4
     assert solver.options.gtol == 1e-4
-    assert solver.options.xtol == vt.SolverOptions().xtol
-    assert solver.options.ftol == vt.SolverOptions().ftol
+    assert solver.options.xtol == pg.SolverOptions().xtol
+    assert solver.options.ftol == pg.SolverOptions().ftol
     assert solver.options.backend == "llvm"
 
-    solver2 = vt.LBFGS(_quad, tol=1e-4, gtol=1e-2)
+    solver2 = pg.LBFGS(_quad, tol=1e-4, gtol=1e-2)
     assert solver2.options.tol == 1e-4
     assert solver2.options.gtol == 1e-2
 
@@ -73,7 +73,7 @@ def test_direct_option_tol_maps_to_gtol_and_conflicts_fail_fast() -> None:
     ]
     for kw in conflict_calls:
         with pytest.raises(ValueError):
-            vt.LBFGS(_quad, options=vt.SolverOptions(), **kw)
+            pg.LBFGS(_quad, options=pg.SolverOptions(), **kw)
 
 
 def test_lbfgs_direct_kwargs_runs_native_fused() -> None:
@@ -81,7 +81,7 @@ def test_lbfgs_direct_kwargs_runs_native_fused() -> None:
         diff = pts - target
         return 0.5 * np.sum(diff * diff)
 
-    solver = vt.LBFGS(
+    solver = pg.LBFGS(
         loss,
         dynamic_axes={0: {0: "B"}, 1: {0: "B"}},
         max_iter=60,

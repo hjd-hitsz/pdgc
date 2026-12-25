@@ -6,8 +6,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from vectro.exceptions import VectroShapeError, VectroTypeError
-from vectro.testing import (
+from pdgc.exceptions import PDGCShapeError, PDGCTypeError
+from pdgc.testing import (
     assert_allclose_tree,
     check_grad,
     check_hvp,
@@ -51,10 +51,10 @@ def test_check_grad_pytree_and_errors() -> None:
     with pytest.raises(AssertionError):
         check_grad(f, bad_g, x)
 
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         check_grad(lambda z: z, lambda z: z, np.array([1.0, 2.0]))
 
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         check_grad(lambda z: np.sum(z), lambda z: z, np.array([1, 2], dtype=np.int32))
 
 
@@ -136,7 +136,7 @@ def test_check_hvp_and_jacobian() -> None:
         lambda a: np.diag(np.cos(a.reshape(-1))).reshape(2, 2, 2, 2),
         np.array([[0.2, 0.5], [-0.3, 0.7]]),
     )
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         check_jacobian(vec_f, lambda _: np.zeros((3, 3)), z0)
 
 
@@ -171,7 +171,7 @@ def test_parity_helpers_and_numpy124_hygiene(tmp_path: Path) -> None:
     with pytest.raises(RuntimeWarning):
         check_zero_batch_safety(lambda: np.array([1.0]) / np.array([0.0]))
 
-    repo_src = Path(__file__).resolve().parents[2] / "src" / "vectro"
+    repo_src = Path(__file__).resolve().parents[2] / "src" / "pdgc"
     check_numpy124_source_hygiene(repo_src)
 
     bad_snippets = [

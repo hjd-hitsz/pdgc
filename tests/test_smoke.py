@@ -1,5 +1,5 @@
-import vectro
+import pdgc
 
 
 def test_package_import() -> None:
-    assert vectro.get_version() == "0.1.0"
+    assert pdgc.get_version() == "0.1.0"

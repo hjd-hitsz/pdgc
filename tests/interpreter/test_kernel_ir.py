@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import scipy.linalg
 
-from vectro.compiler.ir import (
+from pdgc.compiler.ir import (
     BatchLoop,
     BatchPermuteStage,
     BufferSpec,
@@ -28,11 +28,11 @@ from vectro.compiler.ir import (
     SparseBlockAccum,
     WorkspaceBuf,
 )
-from vectro.compiler.runtime.abi import CompiledKernel
-from vectro.compiler.runtime.interpreter import InterpreterKernel, eval_kernel_ir
-from vectro.exceptions import VectroBoundsError, VectroShapeError, VectroTypeError
-from vectro.testing import assert_allclose_tree, check_zero_batch_safety
-from vectro.typing import HybridShape, SymDim
+from pdgc.compiler.runtime.abi import CompiledKernel
+from pdgc.compiler.runtime.interpreter import InterpreterKernel, eval_kernel_ir
+from pdgc.exceptions import PDGCBoundsError, PDGCShapeError, PDGCTypeError
+from pdgc.testing import assert_allclose_tree, check_zero_batch_safety
+from pdgc.typing import HybridShape, SymDim
 
 
 def test_scalar_const_cast_float32_and_dim_size_no_item_crash() -> None:
@@ -268,7 +268,7 @@ def test_direct_store_accumulate_reduce_store_and_dim_map_none() -> None:
             ),
         ),
     )
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         eval_kernel_ir(bad_none, {"a": np.empty((0, 2), dtype=f64)})
 
 
@@ -343,13 +343,13 @@ def test_kernel_gather_scatter_sparse_block_and_bounds() -> None:
     assert_allclose_tree(res["gw"], expected_gw)
     assert_allclose_tree(res["H"], expected_h)
 
-    with pytest.raises(VectroBoundsError):
+    with pytest.raises(PDGCBoundsError):
         eval_kernel_ir(
             kir, {"tbl": tbl, "ri": np.array([-1, 0], dtype=i32), "ci": ci, "base": base}
         )
-    with pytest.raises(VectroBoundsError):
+    with pytest.raises(PDGCBoundsError):
         eval_kernel_ir(kir, {"tbl": tbl, "ri": ri, "ci": np.array([0, 4], dtype=i32), "base": base})
-    with pytest.raises(VectroBoundsError):
+    with pytest.raises(PDGCBoundsError):
         eval_kernel_ir(kir, {"tbl": tbl, "ri": ri, "ci": ci, "base": np.array([0, 2], dtype=i32)})
 
 
@@ -483,9 +483,9 @@ def test_small_linalg_batch_permute_and_interpreter_kernel_protocol() -> None:
         expected_dtypes=[f64, f64, f64],
     )
 
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         ik.call([a_spd.astype(np.float32), rhs, vec], {p: 2, t: 3})
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         ik.call([a_spd, rhs, vec], {p: 2, t: 4})
 
 
@@ -599,5 +599,5 @@ def test_kernel_none_slots_static_linalg_and_opaque_errors() -> None:
         ),
         custom_ops={"bad": bad_op},
     )
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         eval_kernel_ir(kir_bad_op, {"x": np.array(1.0, dtype=f64)})

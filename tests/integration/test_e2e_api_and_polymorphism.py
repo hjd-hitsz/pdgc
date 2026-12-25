@@ -3,8 +3,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-import vectro as vt
-from vectro.testing import (
+import pdgc as pg
+from pdgc.testing import (
     assert_allclose_tree,
     check_grad,
     check_hvp,
@@ -23,7 +23,7 @@ def test_e2e_jit_grad_vg_hvp_jac_vjp_jvp_parity(np_dt: type[np.floating]) -> Non
 
     def energy(p: dict[str, np.ndarray], w: np.ndarray) -> np.ndarray:
         diff = p["q"] - p["ref"]
-        return 0.5 * np.sum(w * diff * diff) + np.sum(np.sin(p["q"])) + vt.logsumexp(
+        return 0.5 * np.sum(w * diff * diff) + np.sum(np.sin(p["q"])) + pg.logsumexp(
             p["q"], axis=-1
         ).sum()
 
@@ -37,23 +37,23 @@ def test_e2e_jit_grad_vg_hvp_jac_vjp_jvp_parity(np_dt: type[np.floating]) -> Non
         "ref": rng.standard_normal((8, 3)).astype(dt),
     }
 
-    jit_llvm = vt.jit(energy, backend="llvm")
-    jit_interp = vt.jit(energy, backend="interpreter")
+    jit_llvm = pg.jit(energy, backend="llvm")
+    jit_interp = pg.jit(energy, backend="interpreter")
     assert_allclose_tree(jit_llvm(p0, w0), jit_interp(p0, w0), rtol=tol, atol=tol)
 
-    g_llvm = vt.grad(energy, argnums=0, backend="llvm")
-    g_interp = vt.grad(energy, argnums=0, backend="interpreter")
+    g_llvm = pg.grad(energy, argnums=0, backend="llvm")
+    g_interp = pg.grad(energy, argnums=0, backend="interpreter")
     assert_allclose_tree(g_llvm(p0, w0), g_interp(p0, w0), rtol=tol, atol=tol)
 
-    vg_llvm = vt.value_and_grad(energy, argnums=(0, 1), backend="llvm")
-    vg_interp = vt.value_and_grad(energy, argnums=(0, 1), backend="interpreter")
+    vg_llvm = pg.value_and_grad(energy, argnums=(0, 1), backend="llvm")
+    vg_interp = pg.value_and_grad(energy, argnums=(0, 1), backend="interpreter")
     assert_allclose_tree(vg_llvm(p0, w0), vg_interp(p0, w0), rtol=tol, atol=tol)
 
-    nested_vg = vt.jit(vt.value_and_grad(energy, argnums=0), backend="llvm")
+    nested_vg = pg.jit(pg.value_and_grad(energy, argnums=0), backend="llvm")
     assert_allclose_tree(nested_vg(p0, w0), (jit_llvm(p0, w0), g_llvm(p0, w0)), rtol=tol, atol=tol)
 
-    hvp_llvm = vt.hvp(energy, argnums=0, backend="llvm")
-    hvp_interp = vt.hvp(energy, argnums=0, backend="interpreter")
+    hvp_llvm = pg.hvp(energy, argnums=0, backend="llvm")
+    hvp_interp = pg.hvp(energy, argnums=0, backend="interpreter")
     assert_allclose_tree(hvp_llvm(p0, v0, w0), hvp_interp(p0, v0, w0), rtol=tol, atol=tol)
 
     if dt == np.dtype(np.float64):
@@ -73,39 +73,39 @@ def test_e2e_jit_grad_vg_hvp_jac_vjp_jvp_parity(np_dt: type[np.floating]) -> Non
     tv = rng.standard_normal((5, 3)).astype(dt)
     ct = rng.standard_normal((5, 2)).astype(dt)
 
-    jr_llvm = vt.jacrev(vec_fn, backend="llvm")
-    jf_llvm = vt.jacfwd(vec_fn, backend="llvm")
-    jr_interp = vt.jacrev(vec_fn, backend="interpreter")
-    jf_interp = vt.jacfwd(vec_fn, backend="interpreter")
+    jr_llvm = pg.jacrev(vec_fn, backend="llvm")
+    jf_llvm = pg.jacfwd(vec_fn, backend="llvm")
+    jr_interp = pg.jacrev(vec_fn, backend="interpreter")
+    jf_interp = pg.jacfwd(vec_fn, backend="interpreter")
     assert_allclose_tree(jr_llvm(xv), jr_interp(xv), rtol=tol, atol=tol)
     assert_allclose_tree(jf_llvm(xv), jf_interp(xv), rtol=tol, atol=tol)
     assert_allclose_tree(jr_llvm(xv), jf_llvm(xv), rtol=tol, atol=tol)
 
-    y_jvp_l, dy_jvp_l = vt.jvp(vec_fn, (xv,), (tv,), backend="llvm")
-    y_jvp_i, dy_jvp_i = vt.jvp(vec_fn, (xv,), (tv,), backend="interpreter")
+    y_jvp_l, dy_jvp_l = pg.jvp(vec_fn, (xv,), (tv,), backend="llvm")
+    y_jvp_i, dy_jvp_i = pg.jvp(vec_fn, (xv,), (tv,), backend="interpreter")
     assert_allclose_tree((y_jvp_l, dy_jvp_l), (y_jvp_i, dy_jvp_i), rtol=tol, atol=tol)
 
-    y_vjp_l, pull_l = vt.vjp(vec_fn, xv, backend="llvm")
-    y_vjp_i, pull_i = vt.vjp(vec_fn, xv, backend="interpreter")
+    y_vjp_l, pull_l = pg.vjp(vec_fn, xv, backend="llvm")
+    y_vjp_i, pull_i = pg.vjp(vec_fn, xv, backend="interpreter")
     assert_allclose_tree(y_vjp_l, y_vjp_i, rtol=tol, atol=tol)
     assert_allclose_tree(pull_l(ct), pull_i(ct), rtol=tol, atol=tol)
 
     if dt == np.dtype(np.float64):
-        check_jvp(vec_fn, lambda z, dz: vt.jvp(vec_fn, (z,), (dz,), backend="llvm")[1], xv, tv)
-        check_vjp(vec_fn, lambda z, c: vt.vjp(vec_fn, z, backend="llvm")[1](c)[0], xv, ct)
+        check_jvp(vec_fn, lambda z, dz: pg.jvp(vec_fn, (z,), (dz,), backend="llvm")[1], xv, tv)
+        check_vjp(vec_fn, lambda z, c: pg.vjp(vec_fn, z, backend="llvm")[1](c)[0], xv, ct)
         def static_vec(z: np.ndarray) -> np.ndarray:
             return np.stack([z[0] ** 2 + np.sin(z[1]), z[1] * z[2] - z[0]])
 
         z0 = rng.standard_normal((3,))
-        check_jacobian(static_vec, vt.jacrev(static_vec, backend="llvm"), z0)
-        check_jacobian(static_vec, vt.jacfwd(static_vec, backend="llvm"), z0)
+        check_jacobian(static_vec, pg.jacrev(static_vec, backend="llvm"), z0)
+        check_jacobian(static_vec, pg.jacfwd(static_vec, backend="llvm"), z0)
 
 
 def test_e2e_short_circuit_cond_windows_and_zero_recompilation() -> None:
     rng = np.random.default_rng(77)
 
     def safe_cond_loss(x: np.ndarray) -> np.ndarray:
-        safe = vt.cond(
+        safe = pg.cond(
             x[:, 0] > 0.0,
             lambda a: np.log(a[:, 0]) / a[:, 0] + np.sum(a[:, 1:] ** 2, axis=-1),
             lambda a: a[:, 0] * a[:, 0] + np.sum(a[:, 1:], axis=-1),
@@ -113,10 +113,10 @@ def test_e2e_short_circuit_cond_windows_and_zero_recompilation() -> None:
         )
         return np.sum(safe)
 
-    vg_cond_l = vt.value_and_grad(safe_cond_loss, backend="llvm")
-    vg_cond_i = vt.value_and_grad(safe_cond_loss, backend="interpreter")
-    hvp_cond_l = vt.hvp(safe_cond_loss, backend="llvm")
-    hvp_cond_i = vt.hvp(safe_cond_loss, backend="interpreter")
+    vg_cond_l = pg.value_and_grad(safe_cond_loss, backend="llvm")
+    vg_cond_i = pg.value_and_grad(safe_cond_loss, backend="interpreter")
+    hvp_cond_l = pg.hvp(safe_cond_loss, backend="llvm")
+    hvp_cond_i = pg.hvp(safe_cond_loss, backend="interpreter")
 
     vg_cond_l.compile(np.ones((4, 3), dtype=np.float64))
     singular_x = np.array([[0.0, 1.0, 2.0], [-2.0, 0.5, 1.0], [2.5, -1.0, 0.3]], dtype=np.float64)
@@ -151,12 +151,12 @@ def test_e2e_short_circuit_cond_windows_and_zero_recompilation() -> None:
         win = cp[base[:, None] + np.arange(4, dtype=np.int32)]
         weights = np.array([0.1, 0.4, 0.4, 0.1], dtype=np.float64)
         pts = np.sum(win * weights[None, :, None], axis=1)
-        acc = vt.scatter_add(np.zeros_like(cp), base, pts)
+        acc = pg.scatter_add(np.zeros_like(cp), base, pts)
         return 0.5 * np.sum(pts * pts) + 0.1 * np.sum(acc * acc)
 
     dyn = {0: {0: "N"}, 1: {0: "E"}}
-    vg_win_l = vt.value_and_grad(window_spline_loss, argnums=0, dynamic_axes=dyn, backend="llvm")
-    vg_win_i = vt.value_and_grad(
+    vg_win_l = pg.value_and_grad(window_spline_loss, argnums=0, dynamic_axes=dyn, backend="llvm")
+    vg_win_i = pg.value_and_grad(
         window_spline_loss, argnums=0, dynamic_axes=dyn, backend="interpreter"
     )
     for n_pts, n_edges in ((6, 3), (12, 8), (6, 0), (32, 24)):
@@ -178,15 +178,15 @@ def test_e2e_batched_linalg_4x4_6x6_and_static_args(n_mat: int) -> None:
     def linalg_energy(a_raw: np.ndarray, rhs: np.ndarray, reg: float = 2.0) -> np.ndarray:
         spd = np.matmul(a_raw, np.swapaxes(a_raw, -1, -2)) + reg * np.eye(n_mat, dtype=np.float64)
         chol = np.linalg.cholesky(spd)
-        y = vt.trsm(chol, rhs, lower=True, trans=False)
-        x_sol = vt.trsm(chol, y, lower=True, trans=True)
+        y = pg.trsm(chol, rhs, lower=True, trans=False)
+        x_sol = pg.trsm(chol, y, lower=True, trans=True)
         z_sol = np.linalg.solve(spd, rhs)
         return 0.5 * np.sum(x_sol * x_sol) + 0.25 * np.sum(z_sol * rhs)
 
-    vg_l = vt.value_and_grad(
+    vg_l = pg.value_and_grad(
         linalg_energy, argnums=(0, 1), static_argnames=("reg",), backend="llvm"
     )
-    vg_i = vt.value_and_grad(
+    vg_i = pg.value_and_grad(
         linalg_energy, argnums=(0, 1), static_argnames=("reg",), backend="interpreter"
     )
 

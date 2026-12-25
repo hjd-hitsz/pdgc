@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 from scipy import optimize as sp_opt
 
-from vectro.solvers.base import SolverOptions
-from vectro.solvers.constrained import (
+from pdgc.solvers.base import SolverOptions
+from pdgc.solvers.constrained import (
     SQP,
     AugmentedLagrangian,
     DefaultQPSubsolver,

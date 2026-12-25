@@ -3,12 +3,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from vectro.compiler.autodiff import hvp_graph, jvp_graph, vjp_graph
-from vectro.compiler.autodiff._graph_ops import GraphEmitter
-from vectro.compiler.autodiff._shape_ops import transpose_last2
-from vectro.compiler.ir.tensor_ir import CholeskyPayload, ScalarOp, TensorGraph, TensorOp
-from vectro.exceptions import VectroUnsupportedOpError
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.compiler.autodiff import hvp_graph, jvp_graph, vjp_graph
+from pdgc.compiler.autodiff._graph_ops import GraphEmitter
+from pdgc.compiler.autodiff._shape_ops import transpose_last2
+from pdgc.compiler.ir.tensor_ir import CholeskyPayload, ScalarOp, TensorGraph, TensorOp
+from pdgc.exceptions import PDGCUnsupportedOpError
+from pdgc.typing.shapes import HybridShape, SymDim
 
 from ._eval import eval_tensor_graph
 from ._gradcheck import check_vjp_and_jvp
@@ -279,7 +279,7 @@ def test_scatter_add_2d_vjp_and_jvp() -> None:
         jvp_d.tangent_output_ids,
     )
     assert np.allclose(t_out[1, 2], 6.0)
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         vjp_graph(g_dyn, (out_d,), (val_d,))
 
     g_scl = TensorGraph()

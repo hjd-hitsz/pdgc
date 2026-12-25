@@ -5,7 +5,7 @@ from collections.abc import Sequence
 import numpy as np
 from scipy.linalg import solve_triangular
 
-from vectro.compiler.ir.tensor_ir import (
+from pdgc.compiler.ir.tensor_ir import (
     BatchPermutePayload,
     ConcatInnerPayload,
     CondOutPayload,
@@ -25,7 +25,7 @@ from vectro.compiler.ir.tensor_ir import (
     TensorOp,
     TrsmPayload,
 )
-from vectro.typing.shapes import SymDim
+from pdgc.typing.shapes import SymDim
 
 
 def _eval_scalar_op(op: ScalarOp, vals: list[np.ndarray], out_dtype: np.dtype) -> np.ndarray:

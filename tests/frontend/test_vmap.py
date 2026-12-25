@@ -5,8 +5,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-import vectro as vt
-from vectro.exceptions import VectroShapeError, VectroUnsupportedOpError
+import pdgc as pg
+from pdgc.exceptions import PDGCShapeError, PDGCUnsupportedOpError
 
 
 def _assert_close(actual: Any, expected: Any, *, rtol: float = 1e-10, atol: float = 1e-10) -> None:
@@ -21,7 +21,7 @@ def test_vmap_basic_polymorphism_zero_batch_and_nonzero_axes() -> None:
         dy = y - target[1]
         return 0.5 * (dx * dx + dy * dy)
 
-    batched = vt.vmap(pair_energy, in_axes=(0, 0))
+    batched = pg.vmap(pair_energy, in_axes=(0, 0))
     rng = np.random.default_rng(11)
     for b in (4, 32, 0, 1):
         q = rng.standard_normal((b, 2))
@@ -33,7 +33,7 @@ def test_vmap_basic_polymorphism_zero_batch_and_nonzero_axes() -> None:
             _assert_close(out, exp)
     assert batched.compile_count == 1
 
-    batched_ax1 = vt.vmap(pair_energy, in_axes=(1, 1), out_axes=0)
+    batched_ax1 = pg.vmap(pair_energy, in_axes=(1, 1), out_axes=0)
     for b in (5, 12, 0):
         q = rng.standard_normal((2, b))
         tgt = rng.standard_normal((2, b))
@@ -47,7 +47,7 @@ def test_vmap_basic_polymorphism_zero_batch_and_nonzero_axes() -> None:
     def vec_fn(v: Any) -> Any:
         return np.stack([v[0] + 2.0 * v[1], v[0] - v[1]], axis=0)
 
-    batched_out1 = vt.vmap(vec_fn, in_axes=0, out_axes=1)
+    batched_out1 = pg.vmap(vec_fn, in_axes=0, out_axes=1)
     for b in (3, 7, 0):
         arr = rng.standard_normal((b, 2))
         out = batched_out1(arr)
@@ -63,7 +63,7 @@ def test_vmap_unmapped_dynamic_obs_gather_linalg_and_out_axes_none() -> None:
         diff = obs_xy - pt
         return np.sum(diff * diff)
 
-    batched_obs = vt.vmap(point_to_all_obs, in_axes=(0, None))
+    batched_obs = pg.vmap(point_to_all_obs, in_axes=(0, None))
     rng = np.random.default_rng(19)
     for b, m in ((4, 5), (10, 3), (0, 6), (5, 0)):
         pts = rng.standard_normal((b, 2))
@@ -79,7 +79,7 @@ def test_vmap_unmapped_dynamic_obs_gather_linalg_and_out_axes_none() -> None:
         p = cp[idx]
         return np.sum(p * p)
 
-    batched_gather = vt.vmap(gather_sample, in_axes=(None, 0))
+    batched_gather = pg.vmap(gather_sample, in_axes=(None, 0))
     cp = rng.standard_normal((8, 3))
     idx = np.array([0, 3, 7, 2], dtype=np.int32)
     _assert_close(batched_gather(cp, idx), np.sum(cp[idx] ** 2, axis=-1))
@@ -87,7 +87,7 @@ def test_vmap_unmapped_dynamic_obs_gather_linalg_and_out_axes_none() -> None:
     def mat_vec_and_const(a_mat: Any, v_vec: Any) -> Any:
         return a_mat @ v_vec, np.sum(a_mat)
 
-    batched_mv = vt.vmap(mat_vec_and_const, in_axes=(None, 0), out_axes=(0, None))
+    batched_mv = pg.vmap(mat_vec_and_const, in_axes=(None, 0), out_axes=(0, None))
     a_mat = rng.standard_normal((3, 3))
     vecs = rng.standard_normal((6, 3))
     mv_out, scalar_out = batched_mv(a_mat, vecs)
@@ -99,7 +99,7 @@ def test_vmap_unmapped_dynamic_obs_gather_linalg_and_out_axes_none() -> None:
 
 
 def test_vmap_with_cond_custom_vjp_nested_vmap_and_ad() -> None:
-    @vt.custom_vjp
+    @pg.custom_vjp
     def safe_norm(x: Any) -> Any:
         return np.sqrt(np.sum(x * x) + 1e-8)
 
@@ -115,7 +115,7 @@ def test_vmap_with_cond_custom_vjp_nested_vmap_and_ad() -> None:
 
     def huber_norm(x: Any, delta: Any) -> Any:
         r = safe_norm(x)
-        return vt.cond(
+        return pg.cond(
             r <= delta,
             lambda z, d: 0.5 * z * z,
             lambda z, d: d * (z - 0.5 * d),
@@ -123,7 +123,7 @@ def test_vmap_with_cond_custom_vjp_nested_vmap_and_ad() -> None:
             delta,
         )
 
-    batched_huber = vt.vmap(huber_norm, in_axes=(0, None))
+    batched_huber = pg.vmap(huber_norm, in_axes=(0, None))
     rng = np.random.default_rng(23)
     xs = rng.standard_normal((8, 3))
     delta = np.array(1.0)
@@ -132,7 +132,7 @@ def test_vmap_with_cond_custom_vjp_nested_vmap_and_ad() -> None:
     expected = np.where(norms <= 1.0, 0.5 * norms**2, norms - 0.5)
     _assert_close(vals, expected)
 
-    vg = vt.value_and_grad(
+    vg = pg.value_and_grad(
         lambda pts, d: np.sum(batched_huber(pts, d)),
         argnums=0,
         dynamic_axes={0: {0: "B"}},
@@ -145,7 +145,7 @@ def test_vmap_with_cond_custom_vjp_nested_vmap_and_ad() -> None:
     def pair_dot(a: Any, b: Any) -> Any:
         return np.sum(a * b)
 
-    gram = vt.vmap(vt.vmap(pair_dot, in_axes=(None, 0)), in_axes=(0, None))
+    gram = pg.vmap(pg.vmap(pair_dot, in_axes=(None, 0)), in_axes=(0, None))
     a_pts = rng.standard_normal((4, 3))
     b_pts = rng.standard_normal((5, 3))
     _assert_close(gram(a_pts, b_pts), a_pts @ b_pts.T)
@@ -157,8 +157,8 @@ def test_vmap_inside_batched_newton_and_lbfgs_native_fused() -> None:
         y = np.sin(q[0]) + np.sin(q[0] + q[1])
         return 0.5 * ((x - target[0]) ** 2 + (y - target[1]) ** 2) + 1e-3 * np.sum(q * q)
 
-    batched_ik_cost = vt.vmap(single_ik_cost, in_axes=(0, 0))
-    solver = vt.BatchedNewton(
+    batched_ik_cost = pg.vmap(single_ik_cost, in_axes=(0, 0))
+    solver = pg.BatchedNewton(
         batched_ik_cost,
         max_iter=40,
         tol=1e-7,
@@ -187,16 +187,16 @@ def test_vmap_inside_batched_newton_and_lbfgs_native_fused() -> None:
 
 
 def test_vmap_fail_fast_errors() -> None:
-    with pytest.raises(VectroShapeError):
-        vt.vmap(lambda x: x, in_axes=None)(np.ones((3, 2)))
+    with pytest.raises(PDGCShapeError):
+        pg.vmap(lambda x: x, in_axes=None)(np.ones((3, 2)))
 
-    with pytest.raises(VectroShapeError):
-        vt.vmap(lambda x, y: x + y, in_axes=(0, 0))(np.ones((3, 2)), np.ones((4, 2)))
+    with pytest.raises(PDGCShapeError):
+        pg.vmap(lambda x, y: x + y, in_axes=(0, 0))(np.ones((3, 2)), np.ones((4, 2)))
 
-    with pytest.raises(VectroShapeError):
-        vt.vmap(lambda x: x * 2.0, in_axes=0, out_axes=None)(np.ones((3, 2)))
+    with pytest.raises(PDGCShapeError):
+        pg.vmap(lambda x: x * 2.0, in_axes=0, out_axes=None)(np.ones((3, 2)))
 
-    with pytest.raises(VectroUnsupportedOpError):
-        vt.vmap(lambda tbl, i: tbl[i], in_axes=(0, 0))(
+    with pytest.raises(PDGCUnsupportedOpError):
+        pg.vmap(lambda tbl, i: tbl[i], in_axes=(0, 0))(
             np.ones((3, 4, 2)), np.array([0, 1, 2], dtype=np.int32)
         )

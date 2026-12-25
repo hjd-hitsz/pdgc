@@ -7,7 +7,7 @@ from scipy import optimize as sp_opt
 from scipy import sparse as sp_sparse
 from scipy.sparse import linalg as sp_linalg
 
-import vectro as vt
+import pdgc as pg
 
 from .se2_factor_graph import SE2GraphScenario, _wrap_angle, se2_residual_fn
 
@@ -90,13 +90,13 @@ def make_large_se2_solver(
     cg_tol: float = 1e-6,
     cg_max_iter: int | None = None,
     backend: str = "llvm",
-) -> vt.LevenbergMarquardt | vt.GaussNewton:
+) -> pg.LevenbergMarquardt | pg.GaussNewton:
     dyn = {0: {0: "V"}, 1: {0: "E"}, 2: {0: "E"}, 3: {0: "E"}, 4: {0: "E"}}
-    opts = vt.SolverOptions(
+    opts = pg.SolverOptions(
         max_iter=max_iter, tol=tol, gtol=tol, xtol=0.0, ftol=0.0, backend=backend
     )
     if solver_kind == "lm_sparse":
-        return vt.LevenbergMarquardt(
+        return pg.LevenbergMarquardt(
             se2_residual_fn,
             linear_solver="sparse",
             dynamic_axes=dyn,
@@ -104,7 +104,7 @@ def make_large_se2_solver(
             options=opts,
         )
     if solver_kind == "gn_sparse":
-        return vt.GaussNewton(
+        return pg.GaussNewton(
             se2_residual_fn,
             linear_solver="sparse",
             dynamic_axes=dyn,
@@ -112,7 +112,7 @@ def make_large_se2_solver(
             options=opts,
         )
     if solver_kind == "lm_cg":
-        return vt.LevenbergMarquardt(
+        return pg.LevenbergMarquardt(
             se2_residual_fn,
             linear_solver="cg",
             cg_tol=cg_tol,
@@ -288,9 +288,9 @@ def solve_large_se2_scipy_trf(
 
 
 def solve_large_se2_scenario(
-    solver: vt.LevenbergMarquardt | vt.GaussNewton,
+    solver: pg.LevenbergMarquardt | pg.GaussNewton,
     scenario: SE2GraphScenario,
-) -> vt.SolverResult:
+) -> pg.SolverResult:
     return solver.run(
         scenario.init_poses,
         scenario.edge_i,

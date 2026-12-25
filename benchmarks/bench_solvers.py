@@ -6,7 +6,7 @@ from typing import Any
 import numpy as np
 from scipy import optimize as sp_opt
 
-import vectro as vt
+import pdgc as pg
 from examples.quintic_bspline_avoidance import (
     bspline_clearance_ineq,
     bspline_penalty_objective,
@@ -34,10 +34,10 @@ def _make_se2_gn_sparse_solver(
     *,
     max_iter: int = 80,
     tol: float = 1e-6,
-) -> vt.GaussNewton:
+) -> pg.GaussNewton:
     dyn = {0: {0: "V"}, 1: {0: "E"}, 2: {0: "E"}, 3: {0: "E"}, 4: {0: "E"}}
-    opts = vt.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend="llvm")
-    return vt.GaussNewton(
+    opts = pg.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend="llvm")
+    return pg.GaussNewton(
         se2_residual_fn,
         linear_solver="sparse",
         dynamic_axes=dyn,
@@ -46,7 +46,7 @@ def _make_se2_gn_sparse_solver(
     )
 
 
-def _solver_chk(res: vt.SolverResult) -> float:
+def _solver_chk(res: pg.SolverResult) -> float:
     return checksum_tree(res.params) + float(res.value)
 
 

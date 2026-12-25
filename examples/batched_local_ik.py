@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-import vectro as vt
+import pdgc as pg
 
 
 @dataclass(frozen=True)
@@ -80,10 +80,10 @@ def make_batched_newton_ik_solver(
     max_iter: int = 80,
     tol: float = 1e-6,
     backend: str = "llvm",
-) -> vt.BatchedNewton:
+) -> pg.BatchedNewton:
     dyn = {0: {0: "B"}, 1: {0: "B"}, 2: {0: "B"}}
-    opts = vt.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
-    return vt.BatchedNewton(
+    opts = pg.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
+    return pg.BatchedNewton(
         batched_ik_objective,
         dynamic_axes=dyn,
         options=opts,
@@ -95,10 +95,10 @@ def make_batched_bfgs_ik_solver(
     max_iter: int = 120,
     tol: float = 1e-6,
     backend: str = "llvm",
-) -> vt.BatchedBFGS:
+) -> pg.BatchedBFGS:
     dyn = {0: {0: "B"}, 1: {0: "B"}, 2: {0: "B"}}
-    opts = vt.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
-    return vt.BatchedBFGS(
+    opts = pg.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
+    return pg.BatchedBFGS(
         batched_ik_objective,
         dynamic_axes=dyn,
         options=opts,
@@ -106,9 +106,9 @@ def make_batched_bfgs_ik_solver(
 
 
 def solve_batched_ik_scenario(
-    solver: vt.BatchedNewton | vt.BatchedBFGS,
+    solver: pg.BatchedNewton | pg.BatchedBFGS,
     scenario: BatchedIKScenario,
-) -> vt.SolverResult:
+) -> pg.SolverResult:
     return solver.run(
         scenario.q_init,
         scenario.target_pose,

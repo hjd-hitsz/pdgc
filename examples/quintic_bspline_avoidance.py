@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-import vectro as vt
+import pdgc as pg
 
 
 @dataclass(frozen=True)
@@ -117,7 +117,7 @@ def _oriented_rect_sdf(
     qx = np.abs(lx) - obs_half[:, 0]
     qy = np.abs(ly) - obs_half[:, 1]
     outside = (qx > 0.0) | (qy > 0.0)
-    return vt.cond(
+    return pg.cond(
         outside,
         lambda a, b: np.sqrt(np.maximum(a, 0.0) ** 2 + np.maximum(b, 0.0) ** 2),
         lambda a, b: np.maximum(a, b),
@@ -215,7 +215,7 @@ def make_bspline_alm_solver(
     inner_max_iter: int = 120,
     tol: float = 1e-4,
     backend: str = "llvm",
-) -> vt.AugmentedLagrangian:
+) -> pg.AugmentedLagrangian:
     def obj(
         cp: Any,
         span_base: Any,
@@ -262,8 +262,8 @@ def make_bspline_alm_solver(
         )
 
     dyn = {1: {0: "B"}, 2: {0: "B"}, 3: {0: "B"}, 4: {0: "B"}, 5: {0: "B"}}
-    opts = vt.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
-    return vt.AugmentedLagrangian(
+    opts = pg.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
+    return pg.AugmentedLagrangian(
         obj,
         ineq_fun=ineq,
         bounds=(scenario.cp_lb, scenario.cp_ub),
@@ -283,7 +283,7 @@ def make_bspline_lbfgsb_solver(
     max_iter: int = 350,
     tol: float = 1e-6,
     backend: str = "llvm",
-) -> vt.LBFGSB:
+) -> pg.LBFGSB:
     def obj(
         cp: Any,
         span_base: Any,
@@ -310,8 +310,8 @@ def make_bspline_lbfgsb_solver(
         )
 
     dyn = {1: {0: "B"}, 2: {0: "B"}, 3: {0: "B"}, 4: {0: "B"}, 5: {0: "B"}}
-    opts = vt.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
-    return vt.LBFGSB(
+    opts = pg.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
+    return pg.LBFGSB(
         obj,
         bounds=(scenario.cp_lb, scenario.cp_ub),
         history_size=12,
@@ -321,9 +321,9 @@ def make_bspline_lbfgsb_solver(
 
 
 def solve_bspline_scenario(
-    solver: vt.AugmentedLagrangian | vt.LBFGSB,
+    solver: pg.AugmentedLagrangian | pg.LBFGSB,
     scenario: BSplineScenario,
-) -> vt.SolverResult:
+) -> pg.SolverResult:
     return solver.run(
         scenario.cp_init,
         scenario.span_base,

@@ -5,17 +5,17 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
-from vectro.compiler.autodiff import hvp_graph, jvp_graph, vjp_graph
-from vectro.compiler.autodiff._graph_ops import GraphEmitter
-from vectro.compiler.ir.tensor_ir import (
+from pdgc.compiler.autodiff import hvp_graph, jvp_graph, vjp_graph
+from pdgc.compiler.autodiff._graph_ops import GraphEmitter
+from pdgc.compiler.ir.tensor_ir import (
     CustomOp,
     OpaqueCallPayload,
     ScalarOp,
     TensorGraph,
     TensorOp,
 )
-from vectro.exceptions import VectroUnsupportedOpError
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.exceptions import PDGCUnsupportedOpError
+from pdgc.typing.shapes import HybridShape, SymDim
 
 from ._eval import eval_tensor_graph
 from ._gradcheck import check_vjp_and_jvp
@@ -271,7 +271,7 @@ def test_opaque_call_custom_op_and_callback_rules() -> None:
         f64,
         OpaqueCallPayload(no_rule_op, call_id=0, out_slot=0),
     )
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         vjp_graph(g3, (y3,), (x3,))
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         jvp_graph(g3, (y3,), (x3,))

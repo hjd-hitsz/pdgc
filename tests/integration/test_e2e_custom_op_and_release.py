@@ -9,10 +9,10 @@ from typing import Any
 
 import numpy as np
 
-import vectro as vt
-from vectro.compiler.autodiff._graph_ops import GraphEmitter
-from vectro.compiler.ir.tensor_ir import ScalarOp, TensorGraph
-from vectro.testing import check_grad, check_numpy124_source_hygiene
+import pdgc as pg
+from pdgc.compiler.autodiff._graph_ops import GraphEmitter
+from pdgc.compiler.ir.tensor_ir import ScalarOp, TensorGraph
+from pdgc.testing import check_grad, check_numpy124_source_hygiene
 
 
 def _solve_catenary_scalar(dx: float, dz: float, length: float) -> tuple[float, float]:
@@ -31,7 +31,7 @@ def _solve_catenary_scalar(dx: float, dz: float, length: float) -> tuple[float, 
 
 
 def test_e2e_multi_output_custom_op_catenary_implicit_diff_and_solver() -> None:
-    b_sym = vt.SymDim("B")
+    b_sym = pg.SymDim("B")
     f64 = np.dtype(np.float64)
 
     @ctypes.CFUNCTYPE(None, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p))
@@ -46,7 +46,7 @@ def test_e2e_multi_output_custom_op_catenary_implicit_diff_and_solver() -> None:
         o1[0] = c_val
 
     def make_catenary_op(name: str, c_addr: int) -> Any:
-        @vt.custom_op(
+        @pg.custom_op(
             name=name,
             in_shapes=[(b_sym, 3)],
             in_dtypes=[f64],
@@ -153,8 +153,8 @@ def test_e2e_multi_output_custom_op_catenary_implicit_diff_and_solver() -> None:
     sample = np.array(
         [[4.0, 0.5, 5.2], [6.0, -1.0, 7.5], [3.5, 0.2, 4.4]], dtype=np.float64
     )
-    g_py = vt.grad(catenary_loss_py, backend="llvm")
-    g_c = vt.grad(catenary_loss_c, backend="llvm")
+    g_py = pg.grad(catenary_loss_py, backend="llvm")
+    g_c = pg.grad(catenary_loss_c, backend="llvm")
     grad_py = g_py(sample)
     grad_c = g_c(sample)
     np.testing.assert_allclose(grad_py, grad_c, rtol=1e-12, atol=1e-12)
@@ -165,20 +165,20 @@ def test_e2e_multi_output_custom_op_catenary_implicit_diff_and_solver() -> None:
         np.broadcast_to(np.array([1.0, -2.0, 4.0]), sample.shape).copy(),
         np.broadcast_to(np.array([8.0, 2.0, 12.0]), sample.shape).copy(),
     )
-    lbfgs_py = vt.LBFGS(
+    lbfgs_py = pg.LBFGS(
         catenary_loss_py,
         bounds=cat_bounds,
-        options=vt.SolverOptions(max_iter=80, tol=1e-7, gtol=1e-7, backend="llvm"),
+        options=pg.SolverOptions(max_iter=80, tol=1e-7, gtol=1e-7, backend="llvm"),
     )
     res_py_solver = lbfgs_py.run(sample)
     assert res_py_solver.converged
     assert res_py_solver.value < float(catenary_loss_py(sample))
     assert all(p.native_runner is None for p in lbfgs_py.cache.values())
 
-    lbfgs_c = vt.LBFGS(
+    lbfgs_c = pg.LBFGS(
         catenary_loss_c,
         bounds=cat_bounds,
-        options=vt.SolverOptions(max_iter=80, tol=1e-7, gtol=1e-7, backend="llvm"),
+        options=pg.SolverOptions(max_iter=80, tol=1e-7, gtol=1e-7, backend="llvm"),
     )
     res_c_solver = lbfgs_c.run(sample)
     assert res_c_solver.converged
@@ -191,13 +191,13 @@ def test_e2e_multi_output_custom_op_catenary_implicit_diff_and_solver() -> None:
 def test_release_exports_numpy124_hygiene_and_pure_wheel(tmp_path: Path) -> None:
     required_exports = {
         "get_version",
-        "VectroError",
-        "VectroUnsupportedOpError",
-        "VectroTypeError",
-        "VectroShapeError",
-        "VectroScopeError",
-        "VectroCompileError",
-        "VectroBoundsError",
+        "PDGCError",
+        "PDGCUnsupportedOpError",
+        "PDGCTypeError",
+        "PDGCShapeError",
+        "PDGCScopeError",
+        "PDGCCompileError",
+        "PDGCBoundsError",
         "SymDim",
         "HybridShape",
         "DimExpr",
@@ -237,13 +237,13 @@ def test_release_exports_numpy124_hygiene_and_pure_wheel(tmp_path: Path) -> None
         "AugmentedLagrangian",
         "SQP",
     }
-    missing = required_exports - set(vt.__all__)
+    missing = required_exports - set(pg.__all__)
     assert not missing, f"Missing top-level exports: {sorted(missing)}"
     for name in required_exports:
-        assert hasattr(vt, name)
+        assert hasattr(pg, name)
 
     repo_root = Path(__file__).resolve().parents[2]
-    check_numpy124_source_hygiene(repo_root / "src" / "vectro")
+    check_numpy124_source_hygiene(repo_root / "src" / "pdgc")
 
     out_dir = tmp_path / "wheelhouse"
     out_dir.mkdir()
@@ -261,7 +261,7 @@ def test_release_exports_numpy124_hygiene_and_pure_wheel(tmp_path: Path) -> None
     assert wheel_path.name.endswith("-py3-none-any.whl"), f"Unexpected wheel tag: {wheel_path.name}"
     with zipfile.ZipFile(wheel_path, "r") as zf:
         names = zf.namelist()
-    assert "vectro/__init__.py" in names
-    assert "vectro/py.typed" in names
+    assert "pdgc/__init__.py" in names
+    assert "pdgc/py.typed" in names
     assert not any(n.endswith((".so", ".pyd", ".dylib")) for n in names)
     assert sys.version_info >= (3, 10)

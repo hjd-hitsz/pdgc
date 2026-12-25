@@ -9,7 +9,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import vectro as vt
+import pdgc as pg
 from examples.batched_local_ik import (
     build_batched_ik_scenario,
     make_batched_bfgs_ik_solver,
@@ -22,7 +22,7 @@ from examples.large_scale_se2_slam import (
     solve_large_se2_scenario,
     solve_large_se2_scipy_gn,
 )
-from vectro.compiler.runtime.llvm.engine import LLVMJITEngine
+from pdgc.compiler.runtime.llvm.engine import LLVMJITEngine
 
 
 def _simd_kernel(x: Any, y: Any, z: Any) -> Any:
@@ -68,13 +68,13 @@ def test_simd_ablation_parity() -> None:
     outputs: dict[bool, np.ndarray] = {}
     for flag in (False, True):
         try:
-            vt.reset_config()
-            vt.update_config("enable_simd", flag)
-            vt.update_config("num_threads", 1)
-            fn = vt.jit(_simd_kernel, dynamic_axes={0: {0: "B"}}, backend="llvm")
+            pg.reset_config()
+            pg.update_config("enable_simd", flag)
+            pg.update_config("num_threads", 1)
+            fn = pg.jit(_simd_kernel, dynamic_axes={0: {0: "B"}}, backend="llvm")
             outputs[flag] = np.asarray(fn(x, y, z), dtype=np.float64)
         finally:
-            vt.reset_config()
+            pg.reset_config()
     assert np.max(np.abs(outputs[True] - outputs[False])) < 1e-12
 
 
@@ -82,9 +82,9 @@ def test_multithreaded_batched_ik_parity() -> None:
     sc = build_batched_ik_scenario(512, seed=123)
     for maker in (make_batched_newton_ik_solver, make_batched_bfgs_ik_solver):
         solver = maker()
-        with vt.thread_limits(1):
+        with pg.thread_limits(1):
             r1 = solve_batched_ik_scenario(solver, sc)
-        with vt.thread_limits(4):
+        with pg.thread_limits(4):
             r4 = solve_batched_ik_scenario(solver, sc)
         assert r1.converged and r4.converged
         assert r1.execution_mode == "native_fused"
@@ -101,9 +101,9 @@ def test_persistent_disk_object_cache_roundtrip(tmp_path: Path) -> None:
     g = build_large_se2_pose_graph(25, loop_stride=25, seed=2026)
     engine = LLVMJITEngine.default()
     try:
-        vt.reset_config()
-        vt.update_config("compilation_cache_dir", str(tmp_path))
-        vt.update_config("persistent_cache_min_compile_time_secs", 0.0)
+        pg.reset_config()
+        pg.update_config("compilation_cache_dir", str(tmp_path))
+        pg.update_config("persistent_cache_min_compile_time_secs", 0.0)
         engine.disk_cache.reset_stats()
 
         s_cold = make_large_se2_solver("lm_sparse")
@@ -120,12 +120,12 @@ def test_persistent_disk_object_cache_roundtrip(tmp_path: Path) -> None:
         assert engine.disk_cache.stats.hits > hits_before_warm
         assert np.max(np.abs(r_cold.params - r_warm.params)) < 1e-12
     finally:
-        vt.reset_config()
+        pg.reset_config()
 
 
 def test_stats_summarize_samples() -> None:
     stats_path = Path(__file__).resolve().parents[2] / "benchmarks" / "_stats.py"
-    spec = importlib.util.spec_from_file_location("vectro_bench_stats", stats_path)
+    spec = importlib.util.spec_from_file_location("pdgc_bench_stats", stats_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod

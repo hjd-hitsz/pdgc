@@ -5,20 +5,20 @@ from collections.abc import Sequence
 import numpy as np
 import pytest
 
-from vectro.compiler.ir.kernel_ir import BufferSpec, KernelIR
-from vectro.compiler.runtime.abi import OracleBundle
-from vectro.exceptions import VectroBoundsError, VectroShapeError, VectroTypeError
-from vectro.solvers.base import SolverOptions, SolverStatus
-from vectro.solvers.constrained import SQP, AugmentedLagrangian
-from vectro.solvers.least_squares import GaussNewton, LevenbergMarquardt
-from vectro.solvers.unconstrained import (
+from pdgc.compiler.ir.kernel_ir import BufferSpec, KernelIR
+from pdgc.compiler.runtime.abi import OracleBundle
+from pdgc.exceptions import PDGCBoundsError, PDGCShapeError, PDGCTypeError
+from pdgc.solvers.base import SolverOptions, SolverStatus
+from pdgc.solvers.constrained import SQP, AugmentedLagrangian
+from pdgc.solvers.least_squares import GaussNewton, LevenbergMarquardt
+from pdgc.solvers.unconstrained import (
     LBFGS,
     BatchedBFGS,
     CompiledOracle,
     NativeSolveOutput,
     OracleCompileRequest,
 )
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.typing.shapes import HybridShape, SymDim
 
 
 def test_float32_solvers_preserve_dtype() -> None:
@@ -71,15 +71,15 @@ def test_static_argnums_recompilation_and_fail_fast_contracts() -> None:
     assert r3.converged and r3.compile_count == 2
 
     opts_py = SolverOptions(backend="python")
-    with pytest.raises(VectroBoundsError):
+    with pytest.raises(PDGCBoundsError):
         LBFGS(lambda x: float(np.sum(x**2)), bounds=(2.0, 1.0), options=opts_py).run(np.zeros(2))
 
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         LBFGS(
             lambda p: float(np.sum(p["a"] ** 2)), bounds=({"b": -1.0}, {"b": 1.0}), options=opts_py
         ).run({"a": np.zeros(2)})
 
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         LBFGS(lambda x: float(np.sum(x**2)), options=opts_py).run(np.zeros(2, dtype=np.int64))
 
     with pytest.raises(ValueError):

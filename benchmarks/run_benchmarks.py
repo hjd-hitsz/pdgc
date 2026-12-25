@@ -14,7 +14,7 @@ from benchmarks.bench_sparse_and_scaling import run_scaling_suite
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="vectro statistical benchmark suite")
+    parser = argparse.ArgumentParser(description="pdgc statistical benchmark suite")
     parser.add_argument(
         "--suite",
         choices=("all", "solvers", "scaling", "cpp"),
@@ -25,10 +25,10 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     env = collect_env_info()
-    print("vectro Statistical Anti-DCE Benchmark Suite")
+    print("pdgc Statistical Anti-DCE Benchmark Suite")
     print("=" * 96)
     print(
-        f"vectro {env['vectro']} | Python {env['python']} | NumPy {env['numpy']} | "
+        f"pdgc {env['pdgc']} | Python {env['python']} | NumPy {env['numpy']} | "
         f"SciPy {env['scipy']} | llvmlite {env['llvmlite']}"
     )
     print(

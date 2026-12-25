@@ -3,10 +3,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from vectro.compiler.autodiff import jvp_graph, vjp_graph
-from vectro.compiler.autodiff._graph_ops import GraphEmitter
-from vectro.compiler.ir.tensor_ir import ScalarOp, TensorGraph, TensorOp
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.compiler.autodiff import jvp_graph, vjp_graph
+from pdgc.compiler.autodiff._graph_ops import GraphEmitter
+from pdgc.compiler.ir.tensor_ir import ScalarOp, TensorGraph, TensorOp
+from pdgc.typing.shapes import HybridShape, SymDim
 
 from ._eval import eval_tensor_graph
 from ._gradcheck import check_vjp_and_jvp

@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-import vectro as vt
+import pdgc as pg
 
 
 @dataclass(frozen=True)
@@ -106,8 +106,8 @@ def mpc_eq_constraints(
     xk1 = states[idx_next]
     defect = xk1 - _rk4_step(xk, ctrls, dt, wheelbase)
     init_err = states[0] - x_init
-    eq = vt.scatter_add(np.zeros_like(states), idx_next, defect)
-    return vt.scatter_add(eq, np.array([0], dtype=np.int32), init_err[None, :])
+    eq = pg.scatter_add(np.zeros_like(states), idx_next, defect)
+    return pg.scatter_add(eq, np.array([0], dtype=np.int32), init_err[None, :])
 
 
 def make_mpc_alm_solver(
@@ -118,7 +118,7 @@ def make_mpc_alm_solver(
     inner_max_iter: int = 200,
     tol: float = 1e-4,
     backend: str = "llvm",
-) -> vt.AugmentedLagrangian:
+) -> pg.AugmentedLagrangian:
     def obj(
         vars_dict: dict[str, Any],
         idx_curr: Any,
@@ -154,8 +154,8 @@ def make_mpc_alm_solver(
         )
 
     dyn = {"X": {0: "T"}, "U": {0: "Tm1"}, 1: {0: "Tm1"}, 2: {0: "Tm1"}}
-    opts = vt.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
-    return vt.AugmentedLagrangian(
+    opts = pg.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
+    return pg.AugmentedLagrangian(
         obj,
         eq_fun=eq_c,
         bounds=(scenario.lb_vars, scenario.ub_vars),
@@ -170,9 +170,9 @@ def make_mpc_alm_solver(
 
 
 def solve_mpc_scenario(
-    solver: vt.AugmentedLagrangian,
+    solver: pg.AugmentedLagrangian,
     scenario: BicycleMPCScenario,
-) -> vt.SolverResult:
+) -> pg.SolverResult:
     return solver.run(
         scenario.init_vars,
         scenario.idx_curr,

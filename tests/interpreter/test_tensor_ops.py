@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import scipy.linalg
 
-from vectro.compiler.ir import (
+from pdgc.compiler.ir import (
     BatchPermutePayload,
     BroadcastPayload,
     CholeskyPayload,
@@ -29,10 +29,10 @@ from vectro.compiler.ir import (
     TensorOp,
     TrsmPayload,
 )
-from vectro.compiler.runtime.interpreter import eval_tensor_graph
-from vectro.exceptions import VectroBoundsError, VectroShapeError, VectroTypeError
-from vectro.testing import assert_allclose_tree, check_zero_batch_safety
-from vectro.typing import HybridShape, SymDim
+from pdgc.compiler.runtime.interpreter import eval_tensor_graph
+from pdgc.exceptions import PDGCBoundsError, PDGCShapeError, PDGCTypeError
+from pdgc.testing import assert_allclose_tree, check_zero_batch_safety
+from pdgc.typing import HybridShape, SymDim
 
 
 @pytest.mark.parametrize("dt", [np.dtype(np.float64), np.dtype(np.float32)])
@@ -522,22 +522,22 @@ def test_gather_scatter_and_bounds_errors() -> None:
     )
 
     for bad_idx in (np.array([-1, 0, 1], dtype=i32), np.array([0, 4, 1], dtype=i32)):
-        with pytest.raises(VectroBoundsError):
+        with pytest.raises(PDGCBoundsError):
             eval_tensor_graph(
                 g, (5,), {"tbl": tbl, "idx": bad_idx, "base": base, "col": col, "H0": h0}
             )
     for bad_base in (np.array([-2, 0, 0], dtype=i32), np.array([0, 2, 0], dtype=i32)):
-        with pytest.raises(VectroBoundsError):
+        with pytest.raises(PDGCBoundsError):
             eval_tensor_graph(
                 g, (6,), {"tbl": tbl, "idx": idx, "base": bad_base, "col": col, "H0": h0}
             )
-    with pytest.raises(VectroBoundsError):
+    with pytest.raises(PDGCBoundsError):
         eval_tensor_graph(
             g,
             (9,),
             {"tbl": tbl, "idx": idx, "base": base, "col": np.array([0, 4, 0], dtype=i32), "H0": h0},
         )
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         g_bad = TensorGraph(
             nodes=[
                 TensorNode(
@@ -551,7 +551,7 @@ def test_gather_scatter_and_bounds_errors() -> None:
         )
         eval_tensor_graph(g_bad, (2,), {"tbl": tbl, "idx": np.array([0.0], dtype=f64)})
 
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         g_bad_ax = TensorGraph(
             nodes=[
                 TensorNode(
@@ -569,7 +569,7 @@ def test_gather_scatter_and_bounds_errors() -> None:
         )
         eval_tensor_graph(g_bad_ax, (1,), {"tbl": tbl})
 
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         g_bad_cat = TensorGraph(
             nodes=[
                 TensorNode(

@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from vectro.compiler.ir.tensor_ir import (
+from pdgc.compiler.ir.tensor_ir import (
     BatchPermutePayload,
     ConcatInnerPayload,
     DimSizePayload,
@@ -15,8 +15,8 @@ from vectro.compiler.ir.tensor_ir import (
     SliceInnerPayload,
     TensorOp,
 )
-from vectro.exceptions import VectroShapeError, VectroUnsupportedOpError
-from vectro.frontend import (
+from pdgc.exceptions import PDGCShapeError, PDGCUnsupportedOpError
+from pdgc.frontend import (
     DimInference,
     GraphBuilder,
     cond,
@@ -25,7 +25,7 @@ from vectro.frontend import (
     scatter_add_2d,
     trace_function,
 )
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.typing.shapes import HybridShape, SymDim
 
 
 def test_mixed_indexing_arr_idx_k_no_ellipsis_bug() -> None:
@@ -74,7 +74,7 @@ def test_leading_static_one_squeeze_reshape_slice() -> None:
 
     with pytest.raises(IndexError):
         _ = x[1]
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         _ = x[0:0]
 
 
@@ -106,7 +106,7 @@ def test_batch_permute_transpose_and_swapaxes() -> None:
         assert np_mt(x).shape == (b, t, 4, 3)
 
     y = gb.input("y", HybridShape((b, 3)), np.float64, 1)
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         _ = y.T
 
 
@@ -277,7 +277,7 @@ def test_reductions_dim_size_mean_cond_and_logsumexp() -> None:
     def f_cond_batch(flag: np.ndarray, x: np.ndarray) -> np.ndarray:
         return cond(flag, lambda a: np.sum(a, axis=0), lambda a: np.zeros(3), x)
 
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         trace_function(
             f_cond_batch, (np.array(True), np.ones((5, 3))), dynamic_axes={1: {0: "B"}}
         )

@@ -3,9 +3,9 @@ requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
 [project]
-name = "vectro"
+name = "pdgc"
 version = "0.1.0"
-description = "Hybrid-Dimension JIT Compiler and General-Purpose Optimization Solver Library for Python"
+description = "Partially Dynamic Graph Compilation for Real-Time Robotic Computation and Optimization"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -40,9 +40,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/hjd-hitsz/vectro"
-Repository = "https://github.com/hjd-hitsz/vectro"
-Issues = "https://github.com/hjd-hitsz/vectro/issues"
+Homepage = "https://github.com/hjd-hitsz/pdgc"
+Repository = "https://github.com/hjd-hitsz/pdgc"
+Issues = "https://github.com/hjd-hitsz/pdgc/issues"
 
 [dependency-groups]
 dev = [
@@ -52,7 +52,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/vectro"]
+packages = ["src/pdgc"]
 
 [tool.ruff]
 line-length = 100
@@ -63,7 +63,7 @@ select = ["E501", "F", "I", "UP"]
 
 [tool.basedpyright]
 typeCheckingMode = "basic"
-include = ["src/vectro", "tests"]
+include = ["src/pdgc", "tests"]
 pythonVersion = "3.10"
 
 [tool.pytest.ini_options]

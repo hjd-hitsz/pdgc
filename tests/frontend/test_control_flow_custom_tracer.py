@@ -3,21 +3,21 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from vectro.compiler.ir.tensor_ir import (
+from pdgc.compiler.ir.tensor_ir import (
     CondOutPayload,
     OpaqueCallPayload,
     TensorOp,
 )
-from vectro.exceptions import VectroScopeError, VectroShapeError, VectroTypeError
-from vectro.frontend import (
+from pdgc.exceptions import PDGCScopeError, PDGCShapeError, PDGCTypeError
+from pdgc.frontend import (
     DimInference,
     GraphBuilder,
     cond,
     custom_op,
     trace_function,
 )
-from vectro.typing.pytree import PyTreeDef, tree_unflatten
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.typing.pytree import PyTreeDef, tree_unflatten
+from pdgc.typing.shapes import HybridShape, SymDim
 
 
 def test_cond_eager_short_circuit_2d_mask_and_no_dim0_guessing() -> None:
@@ -78,28 +78,28 @@ def test_cond_traced_scope_dims_and_strict_typing() -> None:
     x = gb.input("x", HybridShape((b, 3)), np.float64, 1)
     outer_z = gb.input("z", HybridShape((b, 3)), np.float64, 2)
 
-    with pytest.raises(VectroScopeError):
+    with pytest.raises(PDGCScopeError):
         cond(flag, lambda a: outer_z, lambda a: a, x)
 
     nodes_before = len(gb.graph.nodes)
-    with pytest.raises(VectroScopeError):
+    with pytest.raises(PDGCScopeError):
         cond(flag, lambda a: (outer_z + 1.0, a)[1], lambda a: a, x)
     assert len(gb.graph.nodes) == nodes_before
 
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         cond(flag, lambda a: a[0:2], lambda a: a, x)
     assert not gb.dims.is_demoted(b)
 
     p0 = gb.dims.new_provisional(5)
     xp = gb.input("xp", HybridShape((p0, 3)), np.float64, 3)
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         cond(flag, lambda a: a[0:2], lambda a: a, xp)
     assert not gb.dims.is_demoted(p0)
 
     xi = gb.input("xi", HybridShape((b,)), np.int32, 4)
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         cond(flag, lambda a: a, lambda a: 0.5, xi)
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         cond(flag, lambda a: 1.5, lambda a: a, xi)
 
     xf32 = gb.input("xf32", HybridShape((b,)), np.float32, 5)

@@ -9,22 +9,22 @@ import numpy as np
 from scipy import sparse as sp_sparse
 from scipy.sparse.linalg import splu
 
-from vectro.compiler.autodiff import (
+from pdgc.compiler.autodiff import (
     gauss_newton_graph,
     hvp_graph,
     jacfwd_graph,
     jacrev_graph,
     value_and_grad_graph,
 )
-from vectro.compiler.passes import optimize_and_lower
-from vectro.compiler.passes.sparse_pattern import (
+from pdgc.compiler.passes import optimize_and_lower
+from pdgc.compiler.passes.sparse_pattern import (
     analyze_csc_matrix,
     build_sparse_cost_kernel_ir,
     build_sparse_gn_kernel_ir,
     discover_sparse_gn_structure,
 )
-from vectro.compiler.runtime.abi import WorkspacePool
-from vectro.compiler.runtime.llvm import (
+from pdgc.compiler.runtime.abi import WorkspacePool
+from pdgc.compiler.runtime.llvm import (
     alm_newton_cg_workspace_bytes,
     batched_bfgs_workspace_bytes,
     batched_newton_workspace_bytes,
@@ -46,10 +46,10 @@ from vectro.compiler.runtime.llvm import (
     lm_sparse_workspace_bytes,
     trust_region_newton_cg_workspace_bytes,
 )
-from vectro.frontend import cond, trace_function
-from vectro.solvers._bridge_graphs import reindex_graph_inputs
-from vectro.typing.pytree import FlatLayout, PyTreeDef
-from vectro.typing.shapes import DimExpr, HybridShape, SymDim
+from pdgc.frontend import cond, trace_function
+from pdgc.solvers._bridge_graphs import reindex_graph_inputs
+from pdgc.typing.pytree import FlatLayout, PyTreeDef
+from pdgc.typing.shapes import DimExpr, HybridShape, SymDim
 
 
 def _pack_extra(arrs: tuple[np.ndarray, ...]) -> tuple[list[np.ndarray], Any]:

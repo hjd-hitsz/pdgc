@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-import vectro as vt
+import pdgc as pg
 
 
 @dataclass(frozen=True)
@@ -120,7 +120,7 @@ def _se2_edge_residuals(
     )
     r2 = np.sum(raw * raw, axis=1)
     delta_sq = huber_delta * huber_delta
-    scale = vt.cond(
+    scale = pg.cond(
         r2 <= delta_sq,
         lambda z: np.ones_like(z),
         lambda z: np.sqrt(2.0 * huber_delta * (np.sqrt(z) - 0.5 * huber_delta) / z),
@@ -166,10 +166,10 @@ def make_se2_lm_solver(
     max_iter: int = 80,
     tol: float = 1e-6,
     backend: str = "llvm",
-) -> vt.LevenbergMarquardt:
+) -> pg.LevenbergMarquardt:
     dyn = {0: {0: "V"}, 1: {0: "E"}, 2: {0: "E"}, 3: {0: "E"}, 4: {0: "E"}}
-    opts = vt.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
-    return vt.LevenbergMarquardt(
+    opts = pg.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
+    return pg.LevenbergMarquardt(
         se2_residual_fn,
         linear_solver=linear_solver,
         dynamic_axes=dyn,
@@ -183,10 +183,10 @@ def make_se2_lbfgs_solver(
     max_iter: int = 400,
     tol: float = 1e-6,
     backend: str = "llvm",
-) -> vt.LBFGS:
+) -> pg.LBFGS:
     dyn = {0: {0: "V"}, 1: {0: "E"}, 2: {0: "E"}, 3: {0: "E"}, 4: {0: "E"}}
-    opts = vt.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
-    return vt.LBFGS(
+    opts = pg.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
+    return pg.LBFGS(
         se2_cost_fn,
         history_size=12,
         dynamic_axes=dyn,
@@ -200,10 +200,10 @@ def make_se2_newton_cg_solver(
     max_iter: int = 80,
     tol: float = 1e-6,
     backend: str = "llvm",
-) -> vt.NewtonCG:
+) -> pg.NewtonCG:
     dyn = {0: {0: "V"}, 1: {0: "E"}, 2: {0: "E"}, 3: {0: "E"}, 4: {0: "E"}}
-    opts = vt.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
-    return vt.NewtonCG(
+    opts = pg.SolverOptions(max_iter=max_iter, tol=tol, gtol=tol, backend=backend)
+    return pg.NewtonCG(
         se2_cost_fn,
         dynamic_axes=dyn,
         static_argnames=("huber_delta",),
@@ -212,9 +212,9 @@ def make_se2_newton_cg_solver(
 
 
 def solve_se2_scenario(
-    solver: vt.LevenbergMarquardt | vt.LBFGS | vt.NewtonCG,
+    solver: pg.LevenbergMarquardt | pg.LBFGS | pg.NewtonCG,
     scenario: SE2GraphScenario,
-) -> vt.SolverResult:
+) -> pg.SolverResult:
     return solver.run(
         scenario.init_poses,
         scenario.edge_i,

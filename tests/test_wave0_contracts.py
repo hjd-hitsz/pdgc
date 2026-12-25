@@ -6,8 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-import vectro as vt
-from vectro.compiler.ir import (
+import pdgc as pg
+from pdgc.compiler.ir import (
     BatchLoop,
     BufferSpec,
     CSCSparseAccum,
@@ -21,14 +21,14 @@ from vectro.compiler.ir import (
     WorkspaceBuf,
     scalar_op_specs,
 )
-from vectro.compiler.runtime import (
+from pdgc.compiler.runtime import (
     ShapePolyCache,
     WorkspacePlan,
     WorkspacePool,
     freeze_static_value,
 )
-from vectro.solvers.protocol import NativeSolveOutput
-from vectro.typing import (
+from pdgc.solvers.protocol import NativeSolveOutput
+from pdgc.typing import (
     FlatLayout,
     HybridShape,
     SymDim,
@@ -43,7 +43,7 @@ from vectro.typing import (
 def test_dtypes_and_axes_numpy124_safe() -> None:
     for dt in (np.float64, np.float32, np.int64, np.int32, np.bool_):
         assert validate_dtype(dt) == np.dtype(dt)
-    with pytest.raises(vt.VectroTypeError):
+    with pytest.raises(pg.PDGCTypeError):
         validate_dtype(None)
     assert normalize_axis_tuple(-1, 3) == (2,)
     assert normalize_axis_tuple((0, -1), 3) == (0, 2)
@@ -66,7 +66,7 @@ def test_hybrid_shape_zero_leading_one_and_large_static() -> None:
     large = HybridShape((b, 20, 20))
     assert large.inner_size == 400
 
-    with pytest.raises(vt.VectroShapeError):
+    with pytest.raises(pg.PDGCShapeError):
         HybridShape((3, b, 2))
 
     bc = broadcast_hybrid_shapes(HybridShape((1, t, 3)), HybridShape((b, 1, 3)))
@@ -165,36 +165,36 @@ def test_tree_unflatten_roundtrip() -> None:
 
 
 def test_runtime_config_and_thread_limits() -> None:
-    vt.reset_config()
+    pg.reset_config()
     try:
-        base = vt.get_num_threads()
+        base = pg.get_num_threads()
         assert base >= 1
-        vt.set_num_threads(4)
-        assert vt.get_num_threads() == 4
-        assert vt.config.get("num_threads") == 4
-        assert vt.RuntimeConfig.effective_threads(16) == 1
-        assert vt.RuntimeConfig.effective_threads(512) == 4
+        pg.set_num_threads(4)
+        assert pg.get_num_threads() == 4
+        assert pg.config.get("num_threads") == 4
+        assert pg.RuntimeConfig.effective_threads(16) == 1
+        assert pg.RuntimeConfig.effective_threads(512) == 4
 
-        with vt.thread_limits(2) as outer:
+        with pg.thread_limits(2) as outer:
             assert outer == 2
-            assert vt.get_num_threads() == 2
-            with vt.thread_limits(1) as inner:
+            assert pg.get_num_threads() == 2
+            with pg.thread_limits(1) as inner:
                 assert inner == 1
-                assert vt.get_num_threads() == 1
-                assert vt.RuntimeConfig.effective_threads(1024) == 1
-            assert vt.get_num_threads() == 2
-        assert vt.get_num_threads() == 4
+                assert pg.get_num_threads() == 1
+                assert pg.RuntimeConfig.effective_threads(1024) == 1
+            assert pg.get_num_threads() == 2
+        assert pg.get_num_threads() == 4
 
-        vt.config.update("compilation_cache_dir", "/tmp/vectro_test_cache")
-        assert vt.config.get("compilation_cache_dir") == "/tmp/vectro_test_cache"
-        vt.config.update("compilation_cache_dir", None)
-        assert vt.config.get("compilation_cache_dir") is None
+        pg.config.update("compilation_cache_dir", "/tmp/pdgc_test_cache")
+        assert pg.config.get("compilation_cache_dir") == "/tmp/pdgc_test_cache"
+        pg.config.update("compilation_cache_dir", None)
+        assert pg.config.get("compilation_cache_dir") is None
         with pytest.raises(KeyError):
-            vt.config.get("no_such_key")
+            pg.config.get("no_such_key")
         with pytest.raises(ValueError):
-            vt.set_num_threads(0)
+            pg.set_num_threads(0)
     finally:
-        vt.reset_config()
+        pg.reset_config()
 
 
 def test_scalar_op_registry_covers_all_ops() -> None:
@@ -270,19 +270,19 @@ def test_csc_sparse_accum_and_solver_result_metrics() -> None:
         constraint_violation=0.0,
         num_iters=1,
         num_fev=2,
-        status=vt.SolverStatus.CONVERGED,
+        status=pg.SolverStatus.CONVERGED,
         converged=True,
     )
     assert out.ffi_calls == 1
     assert out.execution_mode == "native_fused"
-    res = vt.SolverResult(
+    res = pg.SolverResult(
         params=np.zeros(2, dtype=f64),
         value=0.0,
         grad_norm=0.0,
         constraint_violation=0.0,
         num_iters=1,
         num_fev=2,
-        status=vt.SolverStatus.CONVERGED,
+        status=pg.SolverStatus.CONVERGED,
         converged=True,
         ffi_calls=1,
         execution_mode="native_fused",

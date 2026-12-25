@@ -15,7 +15,7 @@ import llvmlite
 import numpy as np
 import scipy
 
-import vectro as vt
+import pdgc as pg
 
 
 @dataclass(frozen=True)
@@ -55,7 +55,7 @@ def summarize_samples(samples_ms: Sequence[float]) -> dict[str, float]:
 
 
 def checksum_tree(tree: Any) -> float:
-    leaves, _ = vt.tree_flatten(tree)
+    leaves, _ = pg.tree_flatten(tree)
     total = 0.0
     for leaf in leaves:
         arr = np.asarray(leaf, dtype=np.float64)
@@ -90,7 +90,7 @@ def measure_callable(
         last = fn()
         samples.append((time.perf_counter() - t0) * 1000.0)
     summary = summarize_samples(samples)
-    if isinstance(last, vt.SolverResult):
+    if isinstance(last, pg.SolverResult):
         execution_mode = execution_mode or last.execution_mode
         ffi_calls = ffi_calls or last.ffi_calls
         python_callbacks = python_callbacks or last.python_callbacks
@@ -99,7 +99,7 @@ def measure_callable(
     iters = (
         int(iters_fn(last))
         if iters_fn is not None
-        else (last.num_iters if isinstance(last, vt.SolverResult) else 0)
+        else (last.num_iters if isinstance(last, pg.SolverResult) else 0)
     )
     return BenchStat(
         name=name,
@@ -184,7 +184,7 @@ def _compiler_version() -> str:
 
 def collect_env_info() -> dict[str, Any]:
     return {
-        "vectro": vt.get_version(),
+        "pdgc": pg.get_version(),
         "python": platform.python_version(),
         "numpy": np.__version__,
         "scipy": scipy.__version__,
@@ -194,7 +194,7 @@ def collect_env_info() -> dict[str, Any]:
         "cpu_model": _cpu_model_name(),
         "cpu_count": os.cpu_count() or 1,
         "cxx": _compiler_version(),
-        "num_threads_default": vt.get_num_threads(),
+        "num_threads_default": pg.get_num_threads(),
     }
 
 

@@ -5,14 +5,14 @@ from typing import Any
 import numpy as np
 import pytest
 
-from vectro.compiler.ir.tensor_ir import (
+from pdgc.compiler.ir.tensor_ir import (
     CondOutPayload,
     DimSizePayload,
     ReducePayload,
     TensorOp,
 )
-from vectro.exceptions import VectroShapeError, VectroTypeError, VectroUnsupportedOpError
-from vectro.frontend import (
+from pdgc.exceptions import PDGCShapeError, PDGCTypeError, PDGCUnsupportedOpError
+from pdgc.frontend import (
     DimInference,
     GraphBuilder,
     cond,
@@ -20,8 +20,8 @@ from vectro.frontend import (
     scatter_add,
     trace_function,
 )
-from vectro.typing.pytree import PyTreeDef
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.typing.pytree import PyTreeDef
+from pdgc.typing.shapes import HybridShape, SymDim
 
 
 def test_strong_np_generic_and_full_like_strict_typing() -> None:
@@ -35,11 +35,11 @@ def test_strong_np_generic_and_full_like_strict_typing() -> None:
     mask = gb.input("m", HybridShape((b, 2)), np.bool_, 3)
 
     assert (xf32 + np.float32(1.0)).dtype == np.dtype(np.float32)
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         _ = xi32 + np.int64(1)
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         np.where(mask, np.float64(1.0), xf32)
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         np.full_like(xf32, np.float64(1.0))
 
     cast_fill: Any = np.full_like(xf32, live64, dtype=np.float32)
@@ -85,7 +85,7 @@ def test_two_stage_reductions_and_locked_scalar_indexing() -> None:
 
     gb_cond = GraphBuilder(dims=dims.clone(), allow_level1_ops=False)
     xc = gb_cond.input("xc", HybridShape((b, 3)), np.float64, 0)
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         _ = xc[0]
     assert logsumexp(xc, axis=-1).shape == (b,)
 
@@ -196,7 +196,7 @@ def test_tracer_nested_dynamic_axes_kwargs_zero_batch_and_reshape_edge() -> None
     v1 = gb.input("v1", HybridShape((b, 1)), np.float64, 0)
     assert v1.reshape((-1,)).shape == (b,)
     v2 = gb.input("v2", HybridShape((b, 2)), np.float64, 1)
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         _ = v2.reshape((-1,))
     assert v1.swapaxes(0, 1).shape == (1, b)
     v1d = gb.input("v1d", HybridShape((b,)), np.float64, 2)

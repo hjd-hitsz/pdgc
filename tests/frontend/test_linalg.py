@@ -4,10 +4,10 @@ import numpy as np
 import pytest
 from scipy.linalg import solve_triangular
 
-from vectro.compiler.ir.tensor_ir import TensorOp, TrsmPayload
-from vectro.exceptions import VectroShapeError, VectroUnsupportedOpError
-from vectro.frontend import DimInference, GraphBuilder, trace_function, trsm
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.compiler.ir.tensor_ir import TensorOp, TrsmPayload
+from pdgc.exceptions import PDGCShapeError, PDGCUnsupportedOpError
+from pdgc.frontend import DimInference, GraphBuilder, trace_function, trsm
+from pdgc.typing.shapes import HybridShape, SymDim
 
 
 def test_matmul_preserves_dynamic_batch_and_large_matrices() -> None:
@@ -58,7 +58,7 @@ def test_cholesky_lu_solve_and_trsm_arbitrary_sizes() -> None:
         assert out2.op == TensorOp.LU_SOLVE
         assert out2.shape == HybridShape((SymDim("B"), n, 2))
 
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         trace_function(
             lambda a, b: np.linalg.solve(a, b),
             (np.ones((5, 4, 4)), np.ones((5, 4))),
@@ -123,16 +123,16 @@ def test_norm_preserves_dynamic_axes_and_rejects_2d_spectral() -> None:
     p5 = trace_function(lambda x: np.linalg.norm(x, ord=2, axis=-1), (np.ones((6, 3)),))
     assert len(p5.sym_dims) == 1
 
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         trace_function(lambda x: np.linalg.norm(x, ord=2), (np.ones((4, 4)),), dynamic_axes={0: {}})
 
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         trace_function(
             lambda x: np.linalg.norm(x, ord=2, axis=(-2, -1)),
             (np.ones((5, 3, 3)),),
         )
 
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         trace_function(
             lambda x: np.linalg.norm(x, ord="nuc"), (np.ones((4, 4)),), dynamic_axes={0: {}}
         )
@@ -148,13 +148,13 @@ def test_trace_cross_dot_outer_validation() -> None:
     tr = np.trace(mat, axis1=-2, axis2=-1)
     assert tr.shape == (b,)
 
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         np.trace(mat, offset=1, axis1=-2, axis2=-1)
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         np.trace(mat, axis1=-2, axis2=-1, out=np.zeros(5))
     with pytest.raises(ValueError):
         np.trace(mat, axis1=1, axis2=1)
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         np.trace(mat)
 
     u = gb.input("u", HybridShape((b, 3)), np.float64, 1)
@@ -170,17 +170,17 @@ def test_trace_cross_dot_outer_validation() -> None:
     assert np.cross(u2, v2).shape == (b,)
 
     bad_u = gb.input("bu", HybridShape((b, 4)), np.float64, 7)
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         np.cross(bad_u, bad_u)
 
     t1 = gb.input("t1", HybridShape((b, 3, 4)), np.float64, 8)
     t2 = gb.input("t2", HybridShape((5, 4, 2)), np.float64, 9)
     assert np.dot(t1, t2).shape == (b, 3, 5, 2)
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         np.dot(u, v, out=np.zeros((5, 3)))
 
     s1 = gb.input("s1", HybridShape((b,)), np.float64, 10)
     s2 = gb.input("s2", HybridShape((3,)), np.float64, 11)
     assert np.outer(s1, s2).shape == (b, 3)
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         np.outer(s1, s2, out=np.zeros((5, 3)))

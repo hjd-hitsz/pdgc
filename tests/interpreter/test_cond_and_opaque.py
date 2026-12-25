@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from vectro.compiler.ir import (
+from pdgc.compiler.ir import (
     CondOutPayload,
     ConstPayload,
     CustomOp,
@@ -17,10 +17,10 @@ from vectro.compiler.ir import (
     TensorNode,
     TensorOp,
 )
-from vectro.compiler.runtime.interpreter import eval_tensor_graph
-from vectro.exceptions import VectroShapeError, VectroTypeError
-from vectro.testing import assert_allclose_tree, check_zero_batch_safety
-from vectro.typing import HybridShape, SymDim
+from pdgc.compiler.runtime.interpreter import eval_tensor_graph
+from pdgc.exceptions import PDGCShapeError, PDGCTypeError
+from pdgc.testing import assert_allclose_tree, check_zero_batch_safety
+from pdgc.typing import HybridShape, SymDim
 
 
 def _make_counting_cond_graph(
@@ -324,7 +324,7 @@ def test_multi_output_opaque_call_caches_once_and_validates() -> None:
             ),
         ]
     )
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         eval_tensor_graph(g_bad_dt, (1,), {"x": x})
 
     bad_shape_op = CustomOp(
@@ -348,7 +348,7 @@ def test_multi_output_opaque_call_caches_once_and_validates() -> None:
             ),
         ]
     )
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         eval_tensor_graph(g_bad_sh, (1,), {"x": x})
 
 
@@ -417,17 +417,17 @@ def test_input_validation_and_dict_index_vs_argpos_isolation() -> None:
     assert_allclose_tree(out_dict, (a - b_arr) * 2.5)
     assert_allclose_tree(out_seq, out_dict)
 
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         eval_tensor_graph(g, (5,), {"leaf_a": a, "leaf_b": b_arr, "scale": 2.5})
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         eval_tensor_graph(
             g, (5,), {"leaf_a": a, "leaf_b": b_arr, "scale": np.array([2.5], dtype=f32)}
         )
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         eval_tensor_graph(
             g, (5,), {"leaf_a": np.array(1.0, dtype=f64), "leaf_b": b_arr, "scale": s}
         )
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         eval_tensor_graph(g, (5,), a)
 
 

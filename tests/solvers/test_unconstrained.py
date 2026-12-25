@@ -6,10 +6,10 @@ import numpy as np
 import pytest
 from scipy import optimize as sp_opt
 
-from vectro.compiler.ir.kernel_ir import BufferSpec, KernelIR
-from vectro.compiler.runtime.abi import OracleBundle
-from vectro.solvers.base import SolverOptions, SolverStatus
-from vectro.solvers.unconstrained import (
+from pdgc.compiler.ir.kernel_ir import BufferSpec, KernelIR
+from pdgc.compiler.runtime.abi import OracleBundle
+from pdgc.solvers.base import SolverOptions, SolverStatus
+from pdgc.solvers.unconstrained import (
     BFGS,
     LBFGS,
     LBFGSB,
@@ -22,7 +22,7 @@ from vectro.solvers.unconstrained import (
     OracleCompileRequest,
     TrustRegionNewtonCG,
 )
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.typing.shapes import HybridShape, SymDim
 
 
 def _rosenbrock(x: np.ndarray) -> float:

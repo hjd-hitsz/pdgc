@@ -1,6 +1,6 @@
 # IR & Layering Invariants (`v0.1.0`)
 
-`vectro` compiles NumPy-style numerical programs into hybrid-dimension native LLVM kernels while preserving strict domain agnosticism and fail-fast semantics.
+`PDGC` compiles NumPy-style numerical programs with partially dynamic graphs—dynamic outer batch/topology dimensions and static inner physical/local dimensions—into native LLVM kernels while preserving strict domain agnosticism and fail-fast semantics.
 
 ## 1. Five-Layer Unidirectional Architecture
 
@@ -26,33 +26,33 @@ flowchart TD
     L1 --> L0
 ```
 
-- **Zero domain concepts in `src/vectro/`**: no Lie groups, splines, URDFs, or task-specific physics in core.
+- **Zero domain concepts in `src/pdgc/`**: no Lie groups, splines, URDFs, or task-specific physics in core.
 - **Cross-platform runtime deps only**: Python 3.10+, `numpy>=1.24`, `scipy>=1.11`, `llvmlite>=0.42`.
-- **Fail-fast typing**: `validate_dtype` enforces the 5-dtype whitelist `{float64, float32, int64, int32, bool_}` and rejects `None` or unsupported dtypes with `VectroTypeError`.
+- **Fail-fast typing**: `validate_dtype` enforces the 5-dtype whitelist `{float64, float32, int64, int32, bool_}` and rejects `None` or unsupported dtypes with `PDGCTypeError`.
 
 ## 2. `HybridShape` Invariant
 
-Defined in `src/vectro/typing/shapes.py`:
+Defined in `src/pdgc/typing/shapes.py`:
 
 - A `HybridShape` partitions dimensions into two contiguous zones at `last_sym_index`:
   - **Batch prefix (`batch_dims`)**: leading dynamic `SymDim` symbols and broadcast-`1` static integers (`dims[:last_sym_index + 1]`).
   - **Static inner suffix (`inner_shape`)**: trailing non-negative static `int` dims (`dims[last_sym_index + 1:]`), unrolled/specialized inside kernels.
-- **Forbidden layout**: any static integer `d != 1` appearing before a `SymDim` raises `VectroShapeError` (e.g., `(3, B, 2)` is rejected; `(1, T, 6, 6)` is valid).
-- **Zero-batch contract (`B == 0`)**: every `SymDim` permits concrete length `0` (`length < 0` raises `VectroShapeError`). Compiled kernels must execute `B == 0` without `RuntimeWarning`, division-by-zero, or out-of-bounds memory access.
+- **Forbidden layout**: any static integer `d != 1` appearing before a `SymDim` raises `PDGCShapeError` (e.g., `(3, B, 2)` is rejected; `(1, T, 6, 6)` is valid).
+- **Zero-batch contract (`B == 0`)**: every `SymDim` permits concrete length `0` (`length < 0` raises `PDGCShapeError`). Compiled kernels must execute `B == 0` without `RuntimeWarning`, division-by-zero, or out-of-bounds memory access.
 - **Symbolic size expressions**: `DimTerm` and canonicalized `DimExpr` express flat buffer offsets and byte sizes as sums of products over `SymDim` (e.g., `FlatLayout` packing/unpacking and solver workspace sizing).
 
 ## 3. Two-Tier IR (`TensorGraph` -> `KernelIR`)
 
-### Tier 1: `TensorGraph` (`src/vectro/compiler/ir/tensor_ir.py`)
+### Tier 1: `TensorGraph` (`src/pdgc/compiler/ir/tensor_ir.py`)
 
-Immutable typed `TensorNode` DAG with structured `TensorCondRegion` subgraphs (isolated `env_ids`, `true_graph`, `false_graph`). Produced by `trace_function` as a `TracedProgram`, transformed by AD passes (`vjp.py`, `jvp.py`, `transforms.py`, `implicit.py`), and optimized by `optimize_graph` (`src/vectro/compiler/passes/pipeline.py`):
+Immutable typed `TensorNode` DAG with structured `TensorCondRegion` subgraphs (isolated `env_ids`, `true_graph`, `false_graph`). Produced by `trace_function` as a `TracedProgram`, transformed by AD passes (`vjp.py`, `jvp.py`, `transforms.py`, `implicit.py`), and optimized by `optimize_graph` (`src/pdgc/compiler/passes/pipeline.py`):
 
 1. `eliminate_cse_dce`
 2. Up to 4 fixed-point iterations of `simplify_graph` + `eliminate_cse_dce`
 3. `fuse_cond_regions`
 4. Final `eliminate_cse_dce`
 
-### Tier 2: `KernelIR` (`src/vectro/compiler/ir/kernel_ir.py`)
+### Tier 2: `KernelIR` (`src/pdgc/compiler/ir/kernel_ir.py`)
 
 Lowered by `lower_to_kernel_ir` into explicit buffer specs (`BufferSpec`, `WorkspaceBuf`) and an ordered tuple of `KernelStage` nodes:
 
@@ -68,7 +68,7 @@ Lowered by `lower_to_kernel_ir` into explicit buffer specs (`BufferSpec`, `Works
 
 ## 4. Single-Source-of-Truth `ScalarOpSpec`
 
-`src/vectro/compiler/ir/op_registry.py` maps all 49 `ScalarOp` enum members to frozen `ScalarOpSpec` entries:
+`src/pdgc/compiler/ir/op_registry.py` maps all 49 `ScalarOp` enum members to frozen `ScalarOpSpec` entries:
 
 ```python
 @dataclass(frozen=True)
@@ -88,12 +88,12 @@ class ScalarOpSpec:
 1. **Layer 1 IR**: add the enum member to `ScalarOp` in `compiler/ir/tensor_ir.py` and its exact `ScalarOpSpec` entry to `scalar_op_specs()` in `compiler/ir/op_registry.py`.
 2. **Layer 1 Autodiff**: add VJP/JVP rules in `compiler/autodiff/_scalar_vjp.py` and `_scalar_jvp.py`.
 3. **Layer 1 Runtimes**: handle evaluation in `compiler/runtime/_scalar_eval.py` (interpreter), scalar lowering in `compiler/runtime/llvm/scalar_emit.py` (LLVM intrinsic or libm symbol), and vector lowering in `compiler/runtime/llvm/_batch_loop_simd.py` when `simd_vectorizable=True`.
-4. **Layer 2 Frontend**: expose/route the NumPy ufunc or helper in `frontend/ops/elementwise.py` (never return `NotImplemented`; unsupported ops must raise `VectroUnsupportedOpError`).
+4. **Layer 2 Frontend**: expose/route the NumPy ufunc or helper in `frontend/ops/elementwise.py` (never return `NotImplemented`; unsupported ops must raise `PDGCUnsupportedOpError`).
 5. **Layer 4 / Tests**: extend `tests/test_wave0_contracts.py` (registry completeness), `tests/interpreter/`, `tests/autodiff/`, and `tests/compiler/test_llvm_kernel.py` to assert interpreter/LLVM parity and `check_grad` / `check_jvp` / `check_vjp`.
 
 ## 5. Two-Pass Tracing & `DimInference` State Machine
 
-`trace_function` (`src/vectro/frontend/tracer/trace.py`) traces every call twice to keep dynamic dimensions maximally polymorphic without breaking static shape invariants:
+`trace_function` (`src/pdgc/frontend/tracer/trace.py`) traces every call twice to keep dynamic dimensions maximally polymorphic without breaking static shape invariants:
 
 1. **Pass 1 (discovery)**: explicit `dynamic_axes` symbols are registered with `locked=True, explicit=True`; unlabeled leading axes (`ndim >= 1`) get provisional symbols (`__vdim_k`) with `locked=False, provisional=True`. All ops run through `GraphBuilder` + `DimInference`.
 2. **Canonicalization**: surviving `SymDim` symbols after Pass 1 are renamed (preserving explicit names; renaming surviving inferred symbols to `_v0`, `_v1`, ...).
@@ -107,9 +107,9 @@ stateDiagram-v2
     Provisional --> Demoted: "demote() (static slice, unify with int, static > 1 prefix)"
     Provisional --> Provisional: "unify() with provisional (union-find)"
     Provisional --> Locked: "unify() with locked/explicit (root kept)"
-    Locked --> [*]: "VectroShapeError if demote() attempted"
-    Demoted --> [*]: "VectroShapeError if lock_dynamic() attempted"
+    Locked --> [*]: "PDGCShapeError if demote() attempted"
+    Demoted --> [*]: "PDGCShapeError if lock_dynamic() attempted"
 ```
 
-- **Union-find `unify`**: distinct explicit `SymDim`s or mismatched concrete lengths raise `VectroShapeError`.
+- **Union-find `unify`**: distinct explicit `SymDim`s or mismatched concrete lengths raise `PDGCShapeError`.
 - **`cond` branch reconciliation (`merge_branch_pair`)**: clones outer `DimInference` for each branch, rejects lock-vs-demote conflicts across branches, forbids demoting outer locked symbols, and propagates surviving unifications back to the outer scope.

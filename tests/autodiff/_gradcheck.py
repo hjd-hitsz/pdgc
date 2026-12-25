@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from vectro.compiler.autodiff import jvp_graph, vjp_graph
-from vectro.compiler.ir.tensor_ir import TensorGraph
-from vectro.typing.shapes import SymDim
+from pdgc.compiler.autodiff import jvp_graph, vjp_graph
+from pdgc.compiler.ir.tensor_ir import TensorGraph
+from pdgc.typing.shapes import SymDim
 
 from ._eval import eval_tensor_graph
 

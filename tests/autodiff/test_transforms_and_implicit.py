@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from vectro.compiler.autodiff import (
+from pdgc.compiler.autodiff import (
     gauss_newton_graph,
     hvp_graph,
     implicit_vjp_graphs,
@@ -13,10 +13,10 @@ from vectro.compiler.autodiff import (
     value_and_grad_graph,
     vjp_graph,
 )
-from vectro.compiler.autodiff._graph_ops import GraphEmitter
-from vectro.compiler.ir.tensor_ir import ScalarOp, TensorGraph, TensorOp
-from vectro.exceptions import VectroShapeError, VectroTypeError
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.compiler.autodiff._graph_ops import GraphEmitter
+from pdgc.compiler.ir.tensor_ir import ScalarOp, TensorGraph, TensorOp
+from pdgc.exceptions import PDGCShapeError, PDGCTypeError
+from pdgc.typing.shapes import HybridShape, SymDim
 
 from ._eval import eval_tensor_graph
 
@@ -122,7 +122,7 @@ def test_jacrev_jacfwd_static_and_batched() -> None:
     j_xb_f, j_ps_f = eval_tensor_graph(jf_b.graph, {xb: xb_v, ps: ps_v}, {b: 3}, jf_b.jac_ids)
     assert j_xb_r.shape == (3, 4, 3) and j_ps_f.shape == (3, 4, 2)
     assert np.allclose(j_xb_r, j_xb_f, atol=1e-12)
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         jacrev_graph(g_batch, yb, (ps,))
 
     g_s_out = TensorGraph()
@@ -133,7 +133,7 @@ def test_jacrev_jacfwd_static_and_batched() -> None:
     jr_so = jacrev_graph(g_s_out, ys, (xs,))
     (j_so,) = eval_tensor_graph(jr_so.graph, {xs: xb_v}, {b: 3}, jr_so.jac_ids)
     assert j_so.shape == (3, 3, 3)
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         jacfwd_graph(g_s_out, ys, (xs,))
 
 
@@ -303,13 +303,13 @@ def test_immutability_and_fail_fast_contracts() -> None:
     _ = gauss_newton_graph(g, y_id, (x_id,))
     assert len(g.nodes) == orig_len
 
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         value_and_grad_graph(g, y_id, (x_id,))
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         vjp_graph(g, (y_id,), (k_id,))
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         jvp_graph(g, (k_id,), (x_id,))
-    with pytest.raises(VectroShapeError):
+    with pytest.raises(PDGCShapeError):
         implicit_vjp_graphs(g, y_id, (), (x_id,))
 
 

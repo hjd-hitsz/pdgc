@@ -4,7 +4,7 @@ import ctypes
 
 import numpy as np
 
-from vectro.compiler.ir.kernel_ir import (
+from pdgc.compiler.ir.kernel_ir import (
     BatchLoop,
     BufferSpec,
     DirectLoad,
@@ -16,7 +16,7 @@ from vectro.compiler.ir.kernel_ir import (
     ScalarLoad,
     ScalarNode,
 )
-from vectro.compiler.ir.tensor_ir import (
+from pdgc.compiler.ir.tensor_ir import (
     ConstPayload,
     ElementwisePayload,
     InputPayload,
@@ -27,9 +27,9 @@ from vectro.compiler.ir.tensor_ir import (
     TensorNode,
     TensorOp,
 )
-from vectro.compiler.passes import optimize_and_lower
-from vectro.compiler.runtime.abi import WorkspacePool
-from vectro.compiler.runtime.llvm import (
+from pdgc.compiler.passes import optimize_and_lower
+from pdgc.compiler.runtime.abi import WorkspacePool
+from pdgc.compiler.runtime.llvm import (
     alm_lbfgs_workspace_bytes,
     batched_newton_workspace_bytes,
     compile_module_function,
@@ -40,8 +40,8 @@ from vectro.compiler.runtime.llvm import (
     lbfgs_workspace_bytes,
     newton_cg_workspace_bytes,
 )
-from vectro.typing.pytree import FlatLayout, tree_flatten
-from vectro.typing.shapes import DimExpr, HybridShape, SymDim
+from pdgc.typing.pytree import FlatLayout, tree_flatten
+from pdgc.typing.shapes import DimExpr, HybridShape, SymDim
 
 
 def _build_rosenbrock_2d_fg_and_hvp() -> tuple[KernelIR, KernelIR, FlatLayout]:
@@ -198,8 +198,8 @@ def _build_dynamic_quad_fg_and_hvp(
 def test_single_module_lbfgs_rosenbrock_and_dynamic_dim() -> None:
     fg_ir, _, layout = _build_rosenbrock_2d_fg_and_hvp()
     mod = emit_lbfgs_module(fg_ir, layout, history_size=8, has_bounds=False, use_strong_wolfe=True)
-    addr, handle = compile_module_function(mod, "vectro_lbfgs_solve", opt_level=3)
-    assert "vectro_lbfgs_solve" in handle.llvm_ir
+    addr, handle = compile_module_function(mod, "pdgc_lbfgs_solve", opt_level=3)
+    assert "pdgc_lbfgs_solve" in handle.llvm_ir
 
     cfn = ctypes.CFUNCTYPE(
         ctypes.c_int32,
@@ -302,7 +302,7 @@ def test_single_module_lbfgs_rosenbrock_and_dynamic_dim() -> None:
 def test_single_module_newton_cg_rosenbrock_and_dynamic() -> None:
     fg_ir, hvp_ir, layout = _build_rosenbrock_2d_fg_and_hvp()
     mod = emit_newton_cg_module(fg_ir, hvp_ir, layout)
-    addr, _handle = compile_module_function(mod, "vectro_newton_cg_solve", opt_level=3)
+    addr, _handle = compile_module_function(mod, "pdgc_newton_cg_solve", opt_level=3)
     cfn = ctypes.CFUNCTYPE(
         ctypes.c_int32,
         ctypes.c_void_p,
@@ -440,7 +440,7 @@ def test_single_module_batched_newton_dynamic_batch() -> None:
         ),
     )
     mod = emit_batched_newton_module(oracle_ir, b, 2)
-    addr, _handle = compile_module_function(mod, "vectro_batched_newton_solve", opt_level=3)
+    addr, _handle = compile_module_function(mod, "pdgc_batched_newton_solve", opt_level=3)
     cfn = ctypes.CFUNCTYPE(
         ctypes.c_int32,
         ctypes.c_void_p,
@@ -596,7 +596,7 @@ def test_single_module_alm_lbfgs_eq_and_ineq() -> None:
     mod = emit_alm_lbfgs_module(
         alm_fg_ir, con_ir, layout, DimExpr.const(1), DimExpr.const(1), history_size=6
     )
-    addr, _handle = compile_module_function(mod, "vectro_alm_lbfgs_solve", opt_level=3)
+    addr, _handle = compile_module_function(mod, "pdgc_alm_lbfgs_solve", opt_level=3)
     cfn = ctypes.CFUNCTYPE(
         ctypes.c_int32,
         ctypes.c_void_p,

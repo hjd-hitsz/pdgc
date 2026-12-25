@@ -5,15 +5,15 @@ from typing import Any
 import numpy as np
 import pytest
 
-from vectro.compiler.ir.tensor_ir import (
+from pdgc.compiler.ir.tensor_ir import (
     ConstPayload,
     ElementwisePayload,
     ScalarOp,
     TensorOp,
 )
-from vectro.exceptions import VectroTypeError, VectroUnsupportedOpError
-from vectro.frontend import DimInference, GraphBuilder, TracedArray
-from vectro.typing.shapes import HybridShape, SymDim
+from pdgc.exceptions import PDGCTypeError, PDGCUnsupportedOpError
+from pdgc.frontend import DimInference, GraphBuilder, TracedArray
+from pdgc.typing.shapes import HybridShape, SymDim
 
 
 def _make_builder() -> tuple[GraphBuilder, SymDim]:
@@ -31,7 +31,7 @@ def test_traced_array_protocols_and_guards() -> None:
     assert x.ndim == 2
     assert x.shape == (b, 3)
     assert x.dtype == np.dtype(np.float64)
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         np.asarray(x)
     with pytest.raises(TypeError):
         bool(x)
@@ -41,15 +41,15 @@ def test_traced_array_protocols_and_guards() -> None:
         float(x)
     with pytest.raises(TypeError):
         x.__index__()
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         x[0] = 1.0
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         np.fft.fft(x)
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         np.add.reduce(x)
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         np.add(x, x, out=np.zeros((5, 3)))
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         np.add(x, x, where=True)
     assert x.__array_ufunc__(np.add, "__call__", x, 1.0) is not NotImplemented
 
@@ -69,21 +69,21 @@ def test_strict_dtype_discipline_no_float_to_int_truncation() -> None:
     assert (f64 + 1).dtype == np.dtype(np.float64)
     assert (bl & True).dtype == np.dtype(np.bool_)
 
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         _ = i32 + 0.5
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         _ = i64 + 0.25
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         _ = f32 + f64
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         _ = f32 + np.float64(1.0)
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         _ = i32 + i64
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         _ = i32 + f32
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         _ = f64 + True
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         _ = bl + 1
 
     casted = f32.astype(np.float64)
@@ -186,10 +186,10 @@ def test_where_constant_dtype_inference_regression() -> None:
     r_mixed_weak = np.where(mask, 1.5, 0)
     assert r_mixed_weak.dtype == np.dtype(np.float64)
 
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         np.where(mask, np.int32(1), 0.5)
 
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         np.where(mask)
 
 
@@ -214,10 +214,10 @@ def test_clip_scalar_first_arg_and_keyword_compat() -> None:
     c4 = np.clip(1, lo_f32, None)
     assert c4.dtype == np.dtype(np.float32)
 
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         np.clip(0.5, lo_i32, hi_i32)
 
-    with pytest.raises(VectroUnsupportedOpError):
+    with pytest.raises(PDGCUnsupportedOpError):
         np.clip(lo_f32, 0.0, 1.0, out=np.zeros(5, dtype=np.float32))
 
 
@@ -246,8 +246,8 @@ def test_zeros_ones_full_like_no_live_traced_in_const_payload() -> None:
             assert not isinstance(node.payload.fill, TracedArray)
             assert not isinstance(node.payload.value, TracedArray)
 
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         gb.const_fill(HybridShape((b, 3)), live, np.float32)
 
-    with pytest.raises(VectroTypeError):
+    with pytest.raises(PDGCTypeError):
         np.full_like(xi, 0.5)

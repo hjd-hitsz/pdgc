@@ -6,8 +6,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-import vectro as vt
-from vectro.testing import assert_allclose_tree, check_grad, check_zero_batch_safety
+import pdgc as pg
+from pdgc.testing import assert_allclose_tree, check_grad, check_zero_batch_safety
 
 
 def _make_random_dag(
@@ -67,10 +67,10 @@ def test_fuzz_1d_dynamic_batch_dag_parity_and_grad(
         return np.sum(out * out * dtype.type(0.5))
 
     dyn = {0: {0: "B"}, 1: {0: "B"}}
-    jit_llvm = vt.jit(dag, dynamic_axes=dyn, backend="llvm")
-    jit_interp = vt.jit(dag, dynamic_axes=dyn, backend="interpreter")
-    grad_llvm = vt.grad(loss, argnums=0, dynamic_axes=dyn, backend="llvm")
-    grad_interp = vt.grad(loss, argnums=0, dynamic_axes=dyn, backend="interpreter")
+    jit_llvm = pg.jit(dag, dynamic_axes=dyn, backend="llvm")
+    jit_interp = pg.jit(dag, dynamic_axes=dyn, backend="interpreter")
+    grad_llvm = pg.grad(loss, argnums=0, dynamic_axes=dyn, backend="llvm")
+    grad_interp = pg.grad(loss, argnums=0, dynamic_axes=dyn, backend="interpreter")
 
     for batch in [0, 1, 2, 3, 7, 16, 33, 129]:
         x = rng.uniform(-0.8, 0.8, size=(batch, 4)).astype(dtype)
@@ -128,10 +128,10 @@ def test_fuzz_2d_dynamic_batch_broadcast_parity_and_grad(
         return np.sum(expr(a, b, c) ** 2 * dtype.type(0.5))
 
     dyn = {0: {0: "P", 1: "T"}, 1: {0: "P"}, 2: {1: "T"}}
-    jit_llvm = vt.jit(expr, dynamic_axes=dyn, backend="llvm")
-    jit_interp = vt.jit(expr, dynamic_axes=dyn, backend="interpreter")
-    grad_llvm = vt.grad(loss, argnums=0, dynamic_axes=dyn, backend="llvm")
-    grad_interp = vt.grad(loss, argnums=0, dynamic_axes=dyn, backend="interpreter")
+    jit_llvm = pg.jit(expr, dynamic_axes=dyn, backend="llvm")
+    jit_interp = pg.jit(expr, dynamic_axes=dyn, backend="interpreter")
+    grad_llvm = pg.grad(loss, argnums=0, dynamic_axes=dyn, backend="llvm")
+    grad_interp = pg.grad(loss, argnums=0, dynamic_axes=dyn, backend="interpreter")
 
     for p_len, t_len in [(0, 4), (4, 0), (1, 1), (3, 5), (11, 7)]:
         a = rng.uniform(-0.7, 0.7, size=(p_len, t_len, 3)).astype(dtype)
@@ -182,17 +182,17 @@ def test_fuzz_cond_branch_polymorphism_and_mixed_preds(
         def false_fn(a: Any, b: Any) -> Any:
             return np.cos(b) * a - np.log(a * a + dtype.type(1.5))
 
-        return vt.cond(pred, true_fn, false_fn, x, y)
+        return pg.cond(pred, true_fn, false_fn, x, y)
 
     def loss(pred: Any, x: Any, y: Any) -> Any:
         out = branched(pred, x, y)
         return np.sum(out * out * dtype.type(0.5))
 
     dyn = {0: {0: "B"}, 1: {0: "B"}, 2: {0: "B"}}
-    jit_llvm = vt.jit(branched, dynamic_axes=dyn, backend="llvm")
-    jit_interp = vt.jit(branched, dynamic_axes=dyn, backend="interpreter")
-    grad_llvm = vt.grad(loss, argnums=1, dynamic_axes=dyn, backend="llvm")
-    grad_interp = vt.grad(loss, argnums=1, dynamic_axes=dyn, backend="interpreter")
+    jit_llvm = pg.jit(branched, dynamic_axes=dyn, backend="llvm")
+    jit_interp = pg.jit(branched, dynamic_axes=dyn, backend="interpreter")
+    grad_llvm = pg.grad(loss, argnums=1, dynamic_axes=dyn, backend="llvm")
+    grad_interp = pg.grad(loss, argnums=1, dynamic_axes=dyn, backend="interpreter")
 
     for batch in [0, 1, 2, 3, 7, 16, 33, 129]:
         x = rng.uniform(-0.8, 0.8, size=(batch, 3)).astype(dtype)
@@ -246,18 +246,18 @@ def test_fuzz_gather_scatter_index_graphs(
         xd = x[dst]
         diff = xs - xd
         msg = (w * np.tanh(diff)) + dtype.type(0.1) * diff
-        out = vt.scatter_add(x, src, msg)
-        return vt.scatter_add(out, dst, -msg)
+        out = pg.scatter_add(x, src, msg)
+        return pg.scatter_add(out, dst, -msg)
 
     def loss(x: Any, src: Any, dst: Any, w: Any) -> Any:
         out = graph_step(x, src, dst, w)
         return np.sum(out * out * dtype.type(0.5))
 
     dyn = {0: {0: "V"}, 1: {0: "E"}, 2: {0: "E"}, 3: {0: "E"}}
-    jit_llvm = vt.jit(graph_step, dynamic_axes=dyn, backend="llvm")
-    jit_interp = vt.jit(graph_step, dynamic_axes=dyn, backend="interpreter")
-    grad_llvm = vt.grad(loss, argnums=0, dynamic_axes=dyn, backend="llvm")
-    grad_interp = vt.grad(loss, argnums=0, dynamic_axes=dyn, backend="interpreter")
+    jit_llvm = pg.jit(graph_step, dynamic_axes=dyn, backend="llvm")
+    jit_interp = pg.jit(graph_step, dynamic_axes=dyn, backend="interpreter")
+    grad_llvm = pg.grad(loss, argnums=0, dynamic_axes=dyn, backend="llvm")
+    grad_interp = pg.grad(loss, argnums=0, dynamic_axes=dyn, backend="interpreter")
 
     for n_verts, n_edges in [(1, 0), (5, 0), (1, 1), (3, 7), (8, 19), (17, 41), (0, 0)]:
         x = rng.uniform(-0.8, 0.8, size=(n_verts, 3)).astype(dtype)
@@ -311,19 +311,19 @@ def test_fuzz_gather_out_of_bounds_raises(backend: str, bad_idx: int) -> None:
     def gather_sum(table: Any, idx: Any) -> Any:
         return np.sum(table[idx], axis=-1)
 
-    fn = vt.jit(gather_sum, dynamic_axes={0: {0: "V"}, 1: {0: "E"}}, backend=backend)
+    fn = pg.jit(gather_sum, dynamic_axes={0: {0: "V"}, 1: {0: "E"}}, backend=backend)
     table = np.arange(15, dtype=np.float64).reshape(5, 3)
     ok_idx = np.array([0, 2, 4, 1], dtype=np.int32)
     out = fn(table, ok_idx)
     assert out.shape == (4,)
 
     oom_idx = np.array([0, bad_idx, 2], dtype=np.int32)
-    with pytest.raises(vt.VectroBoundsError):
+    with pytest.raises(pg.PDGCBoundsError):
         fn(table, oom_idx)
 
     small_table = np.arange(9, dtype=np.float64).reshape(3, 3)
     shrunk_oob = np.array([0, 3], dtype=np.int32)
-    with pytest.raises(vt.VectroBoundsError):
+    with pytest.raises(pg.PDGCBoundsError):
         fn(small_table, shrunk_oob)
 
     assert fn.cache.stats.compiles == 1
