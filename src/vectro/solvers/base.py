@@ -62,13 +62,38 @@ class Solver(ABC):
         fun: Callable[..., Any],
         *,
         options: SolverOptions | None = None,
+        max_iter: int | None = None,
+        tol: float | None = None,
+        gtol: float | None = None,
+        xtol: float | None = None,
+        ftol: float | None = None,
+        backend: str | None = None,
         argnums: int | Sequence[int] = 0,
         dynamic_axes: dict[str | int, dict[int, str | SymDim]] | None = None,
         static_argnums: Sequence[int] = (),
         static_argnames: Sequence[str] = (),
     ) -> None:
+        individual = (max_iter, tol, gtol, xtol, ftol, backend)
+        if options is not None and any(v is not None for v in individual):
+            raise ValueError("Cannot pass both 'options' and individual option kwargs")
         self.fun = fun
-        self.options = options if options is not None else SolverOptions()
+        if options is not None:
+            self.options = options
+        else:
+            defaults = SolverOptions()
+            eff_gtol = (
+                defaults.gtol
+                if gtol is None and tol is None
+                else (float(tol) if gtol is None and tol is not None else gtol)
+            )
+            self.options = SolverOptions(
+                max_iter=defaults.max_iter if max_iter is None else max_iter,
+                tol=defaults.tol if tol is None else tol,
+                gtol=defaults.gtol if eff_gtol is None else eff_gtol,
+                xtol=defaults.xtol if xtol is None else xtol,
+                ftol=defaults.ftol if ftol is None else ftol,
+                backend=defaults.backend if backend is None else backend,
+            )
         self.argnums = argnums
         self.dynamic_axes = dynamic_axes
         self.static_argnums = tuple(static_argnums)
