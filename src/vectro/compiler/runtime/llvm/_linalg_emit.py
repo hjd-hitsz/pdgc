@@ -42,38 +42,44 @@ def _emit_matmul(
     c_k = ir.Constant(i64, k_dim)
     c_n = ir.Constant(i64, n)
     w = detect_simd_width(dtype)
+    vw = w
+    while vw > 1 and n < vw:
+        vw //= 2
+    kv_w = w
+    while kv_w > 1 and k_dim < kv_w:
+        kv_w //= 2
 
     with emit_counted_loop(builder, 0, m, 1, f"{tag}_i") as iv:
         a_row = builder.mul(iv, c_k)
         c_row = builder.mul(iv, c_n)
-        if w > 1 and n >= w:
-            n_vec = n & -w
-            fma_fn = declare_vec_fmuladd(module, dtype, w)
-            vzero = vec_const(dtype, w, 0.0)
-            with emit_counted_loop(builder, 0, n_vec, w, f"{tag}_jv") as jv:
+        if vw > 1 and n >= vw:
+            n_vec = n & -vw
+            fma_fn = declare_vec_fmuladd(module, dtype, vw)
+            vzero = vec_const(dtype, vw, 0.0)
+            with emit_counted_loop(builder, 0, n_vec, vw, f"{tag}_jv") as jv:
                 def _vk_step(kv: Any, vacc: Any) -> Any:
                     a_s = builder.load(builder.gep(a_ptr, [builder.add(a_row, kv)]))
                     b_off = builder.add(builder.mul(kv, c_n), jv)
-                    b_v = emit_vec_load(builder, b_ptr, b_off, dtype, w)
-                    return builder.call(fma_fn, [emit_splat(builder, a_s, w), b_v, vacc])
+                    b_v = emit_vec_load(builder, b_ptr, b_off, dtype, vw)
+                    return builder.call(fma_fn, [emit_splat(builder, a_s, vw), b_v, vacc])
 
                 vacc_out = emit_reduction_loop(builder, 0, k_dim, 1, vzero, f"{tag}_kv", _vk_step)
-                emit_vec_store(builder, vacc_out, c_ptr, builder.add(c_row, jv), dtype, w)
+                emit_vec_store(builder, vacc_out, c_ptr, builder.add(c_row, jv), dtype, vw)
         else:
             n_vec = 0
 
-        if n == 1 and w > 1 and k_dim >= w:
-            k_vec = k_dim & -w
-            fma_fn = declare_vec_fmuladd(module, dtype, w)
-            red_fn = declare_vec_reduce_fadd(module, dtype, w)
-            vzero = vec_const(dtype, w, 0.0)
+        if n == 1 and kv_w > 1 and k_dim >= kv_w:
+            k_vec = k_dim & -kv_w
+            fma_fn = declare_vec_fmuladd(module, dtype, kv_w)
+            red_fn = declare_vec_reduce_fadd(module, dtype, kv_w)
+            vzero = vec_const(dtype, kv_w, 0.0)
 
             def _mv_step(kv: Any, vacc: Any) -> Any:
-                av = emit_vec_load(builder, a_ptr, builder.add(a_row, kv), dtype, w)
-                bv = emit_vec_load(builder, b_ptr, kv, dtype, w)
+                av = emit_vec_load(builder, a_ptr, builder.add(a_row, kv), dtype, kv_w)
+                bv = emit_vec_load(builder, b_ptr, kv, dtype, kv_w)
                 return builder.call(fma_fn, [av, bv, vacc])
 
-            vacc_out = emit_reduction_loop(builder, 0, k_vec, w, vzero, f"{tag}_mv", _mv_step)
+            vacc_out = emit_reduction_loop(builder, 0, k_vec, kv_w, vzero, f"{tag}_mv", _mv_step)
             acc0 = builder.call(red_fn, [zero, vacc_out])
 
             def _mt_step(kt: Any, acc: Any) -> Any:

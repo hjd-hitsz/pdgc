@@ -33,7 +33,11 @@ def detect_simd_width(dtype: np.dtype) -> int:
         return 8 if is_f64 else 16
     if feats.get("avx2", False) or feats.get("avx", False):
         return 4 if is_f64 else 8
-    if feats.get("neon", False) or feats.get("sse2", False):
+    if (
+        feats.get("neon", False)
+        or feats.get("sse2", False)
+        or llvm.get_default_triple().startswith(("aarch64", "arm64"))
+    ):
         return 2 if is_f64 else 4
     return 1
 

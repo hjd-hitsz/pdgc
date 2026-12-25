@@ -71,7 +71,7 @@ class LLVMJITEngine:
         cpu = llvm.get_host_cpu_name()
         feats = llvm.get_host_cpu_features()
         target = llvm.Target.from_triple(triple)
-        tm = target.create_target_machine(cpu=cpu, opt=opt)
+        tm = target.create_target_machine(cpu=cpu, features=feats.flatten(), opt=opt)
         primary = export_symbols[0]
 
         cache_enabled = self.disk_cache.enabled()

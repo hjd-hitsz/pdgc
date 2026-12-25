@@ -56,7 +56,9 @@ def _emit_opt_assembly(module: ir.Module, opt_level: int = 3) -> str:
     llmod = llvm.parse_assembly(str(module))
     llmod.verify()
     tm = llvm.Target.from_default_triple().create_target_machine(
-        cpu=llvm.get_host_cpu_name(), opt=opt_level
+        cpu=llvm.get_host_cpu_name(),
+        features=llvm.get_host_cpu_features().flatten(),
+        opt=opt_level,
     )
     pto = llvm.create_pipeline_tuning_options(speed_level=opt_level)
     pb = llvm.create_pass_builder(tm, pto)
@@ -72,8 +74,8 @@ def _assert_has_vector_instructions(asm: str) -> None:
             op in asm
             for op in ("vfmadd", "vmulpd", "vaddpd", "vmulps", "vaddps", "vsubpd", "vsubps")
         )
-    elif feats.get("neon"):
-        assert any(op in asm for op in ("fmla", "fmul", "fadd"))
+    elif feats.get("neon") or llvm.get_default_triple().startswith(("aarch64", "arm64")):
+        assert any(op in asm for op in (".2d", ".4s", "fmla", "fmul", "fadd"))
     elif feats.get("sse2"):
         assert "xmm" in asm
 
