@@ -61,6 +61,7 @@ from .linalg import (
     linalg_trace,
     trsm,
 )
+from .qp_diff import QPDiffStats, qp_diff_stats, qp_solve, qp_solve_sparse
 from .scan import scan
 
 __all__ = [
@@ -118,5 +119,9 @@ __all__ = [
     "linalg_solve",
     "linalg_trace",
     "trsm",
+    "QPDiffStats",
+    "qp_diff_stats",
+    "qp_solve",
+    "qp_solve_sparse",
     "scan",
 ]
