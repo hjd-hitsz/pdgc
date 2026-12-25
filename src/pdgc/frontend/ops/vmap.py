@@ -14,9 +14,8 @@ from ...compiler.autodiff._graph_ops import GraphEmitter
 from ...compiler.ir.tensor_ir import TensorGraph
 from ...compiler.passes.vmap_lift import lift_graph_vmap
 from ...exceptions import PDGCShapeError, PDGCTypeError
-from ...typing.dtypes import normalize_axis_tuple
 from ...typing.pytree import PyTreeDef, tree_flatten, tree_unflatten
-from ...typing.shapes import HybridShape, SymDim
+from ...typing.shapes import HybridShape, SymDim, normalize_axis_tuple
 from .._api_compiled import CompiledFunction
 from .views import view_moveaxis
 
@@ -67,7 +66,9 @@ def _resolve_in_axes(in_axes: Any, args: tuple[Any, ...]) -> list[list[int | Non
         per_arg = list(in_axes)
     else:
         raise PDGCTypeError(f"Unsupported in_axes type: {type(in_axes).__name__}")
-    return [_resolve_axes_for_tree(spec, arg, "in_axes") for spec, arg in zip(per_arg, args)]
+    return [
+        _resolve_axes_for_tree(spec, arg, "in_axes") for spec, arg in zip(per_arg, args)
+    ]
 
 
 def _normalize_axis(axis: int, ndim: int, label: str) -> int:
@@ -143,7 +144,9 @@ class VMapFunction:
             slot = len(outer_env_ids)
             outer_env_ids.append(outer_arr.node_id)
             res_sh = outer.dims.resolve_shape(outer_arr.hybrid_shape)
-            local = sub_builder.env_arg(slot, res_sh, outer_arr.dtype, weak=outer_arr.weak)
+            local = sub_builder.env_arg(
+                slot, res_sh, outer_arr.dtype, weak=outer_arr.weak
+            )
             captured_cache[outer_arr.node_id] = local
             return local
 
@@ -176,17 +179,23 @@ class VMapFunction:
                     outer_env_ids.append(lifted.node_id)
                     step_shape = HybridShape(resolved.dims[1:])
                     step_leaves.append(
-                        sub_builder.env_arg(slot, step_shape, lifted.dtype, weak=lifted.weak)
+                        sub_builder.env_arg(
+                            slot, step_shape, lifted.dtype, weak=lifted.weak
+                        )
                     )
                 else:
                     outer_env_ids.append(lifted.node_id)
                     step_leaves.append(
-                        sub_builder.env_arg(slot, resolved, lifted.dtype, weak=lifted.weak)
+                        sub_builder.env_arg(
+                            slot, resolved, lifted.dtype, weak=lifted.weak
+                        )
                     )
             step_arg_trees.append(tree_unflatten(td, step_leaves))
 
         if batch_dim is None:
-            raise PDGCShapeError("vmap requires at least one mapped input axis (not all None)")
+            raise PDGCShapeError(
+                "vmap requires at least one mapped input axis (not all None)"
+            )
 
         raw_out = self.fun(*step_arg_trees)
         out_leaves_raw, out_td = tree_flatten(raw_out)
@@ -214,7 +223,9 @@ class VMapFunction:
                 continue
             if not is_m:
                 cur_sh = outer.dims.resolve_shape(arr.hybrid_shape)
-                arr = outer.broadcast_to(arr, HybridShape((resolved_batch, *cur_sh.dims)))
+                arr = outer.broadcast_to(
+                    arr, HybridShape((resolved_batch, *cur_sh.dims))
+                )
             oax = _normalize_axis(raw_oax, arr.ndim, "out_axes")
             if oax != 0:
                 arr = view_moveaxis(outer, arr, 0, oax)
@@ -264,7 +275,9 @@ class VMapFunction:
                 dyn_axes[idx] = tree_unflatten(td, leaf_dyn)
 
         if not has_mapped:
-            raise PDGCShapeError("vmap requires at least one mapped input axis (not all None)")
+            raise PDGCShapeError(
+                "vmap requires at least one mapped input axis (not all None)"
+            )
 
         norm_in_axes = tuple(
             tree_unflatten(td, [0 if a is not None else None for a in axes])
@@ -278,7 +291,10 @@ class VMapFunction:
         cfn = self._compiled.get(key)
         if cfn is None:
             inner_vmap = VMapFunction(
-                self.fun, in_axes=norm_in_axes, out_axes=norm_out_axes, backend=self.backend
+                self.fun,
+                in_axes=norm_in_axes,
+                out_axes=norm_out_axes,
+                backend=self.backend,
             )
 
             def _entry(*traced_args: Any) -> Any:

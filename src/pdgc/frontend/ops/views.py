@@ -18,8 +18,7 @@ from ...exceptions import (
     PDGCTypeError,
     PDGCUnsupportedOpError,
 )
-from ...typing.dtypes import normalize_axis_tuple
-from ...typing.shapes import SymDim
+from ...typing.shapes import SymDim, normalize_axis_tuple
 
 if TYPE_CHECKING:
     from ..graph_builder import GraphBuilder, TracedArray
@@ -58,13 +57,19 @@ def view_reshape(builder: GraphBuilder, arr: TracedArray, newshape: Any) -> Trac
     final_dims: list[int | SymDim] | None = None
     if not in_syms:
         resolved_parsed = [
-            builder.dims.demote(d, "reshape of static tensor") if isinstance(d, SymDim) else d
+            (
+                builder.dims.demote(d, "reshape of static tensor")
+                if isinstance(d, SymDim)
+                else d
+            )
             for d in parsed
         ]
         known_prod = prod(d for d in resolved_parsed if d != -1)
         if neg_idx != -1:
             if known_prod == 0 or in_static % known_prod != 0:
-                raise PDGCShapeError(f"Cannot reshape size {in_static} into {tuple(raw)}")
+                raise PDGCShapeError(
+                    f"Cannot reshape size {in_static} into {tuple(raw)}"
+                )
             resolved_parsed[neg_idx] = in_static // known_prod
         elif known_prod != in_static:
             raise PDGCShapeError(f"Cannot reshape size {in_static} into {tuple(raw)}")
@@ -107,7 +112,9 @@ def view_reshape(builder: GraphBuilder, arr: TracedArray, newshape: Any) -> Trac
     return builder.wrap(nid)
 
 
-def view_squeeze(builder: GraphBuilder, arr: TracedArray, axis: Any = None) -> TracedArray:
+def view_squeeze(
+    builder: GraphBuilder, arr: TracedArray, axis: Any = None
+) -> TracedArray:
     shape = builder.dims.resolve_shape(arr.hybrid_shape)
     if axis is None:
         kept: list[int | SymDim] = [d for d in shape.dims if d != 1]
@@ -117,14 +124,17 @@ def view_squeeze(builder: GraphBuilder, arr: TracedArray, axis: Any = None) -> T
         for i, d in enumerate(shape.dims):
             if i in axes:
                 if isinstance(d, SymDim):
-                    if builder.dims.is_provisional(d) and builder.dims.concrete_length(d) == 1:
+                    if (
+                        builder.dims.is_provisional(d)
+                        and builder.dims.concrete_length(d) == 1
+                    ):
                         builder.dims.demote(d, f"squeeze axis {i}")
                     else:
-                        raise PDGCShapeError(f"Cannot squeeze dynamic axis {i} ({d.name})")
+                        raise PDGCShapeError(
+                            f"Cannot squeeze dynamic axis {i} ({d.name})"
+                        )
                 elif d != 1:
-                    raise ValueError(
-                        f"cannot squeeze axis {i} with size {d} != 1"
-                    )
+                    raise ValueError(f"cannot squeeze axis {i} with size {d} != 1")
             else:
                 kept.append(d)
     out_shape = builder.dims.make_hybrid_shape(kept)
@@ -158,7 +168,9 @@ def view_expand_dims(builder: GraphBuilder, arr: TracedArray, axis: Any) -> Trac
     return builder.wrap(nid)
 
 
-def view_transpose(builder: GraphBuilder, arr: TracedArray, axes: Any = None) -> TracedArray:
+def view_transpose(
+    builder: GraphBuilder, arr: TracedArray, axes: Any = None
+) -> TracedArray:
     shape = builder.dims.resolve_shape(arr.hybrid_shape)
     ndim = shape.ndim
     if axes is None:
@@ -224,7 +236,9 @@ def view_transpose(builder: GraphBuilder, arr: TracedArray, axes: Any = None) ->
         inner_perm = tuple(p - batch_ndim for p in perm[batch_ndim:])
         if inner_perm == tuple(range(len(inner_perm))):
             return cur
-        follow_perm = tuple(range(batch_ndim)) + tuple(batch_ndim + p for p in inner_perm)
+        follow_perm = tuple(range(batch_ndim)) + tuple(
+            batch_ndim + p for p in inner_perm
+        )
         return view_transpose(builder, cur, follow_perm)
     non_one_in = [i for i, d in enumerate(shape.dims) if d != 1]
     non_one_out = [p for p in perm if shape.dims[p] != 1]
@@ -235,7 +249,9 @@ def view_transpose(builder: GraphBuilder, arr: TracedArray, axes: Any = None) ->
     return view_reshape(builder, transposed_sq, out_shape.dims)
 
 
-def view_swapaxes(builder: GraphBuilder, arr: TracedArray, axis1: int, axis2: int) -> TracedArray:
+def view_swapaxes(
+    builder: GraphBuilder, arr: TracedArray, axis1: int, axis2: int
+) -> TracedArray:
     ax1 = normalize_axis_tuple(axis1, arr.ndim)[0]
     ax2 = normalize_axis_tuple(axis2, arr.ndim)[0]
     if ax1 == ax2:
@@ -251,7 +267,9 @@ def view_moveaxis(
     src = normalize_axis_tuple(source, arr.ndim)
     dst = normalize_axis_tuple(destination, arr.ndim)
     if len(src) != len(dst):
-        raise ValueError("source and destination arguments must have the same number of elements")
+        raise ValueError(
+            "source and destination arguments must have the same number of elements"
+        )
     order = [i for i in range(arr.ndim) if i not in src]
     for d, s in sorted(zip(dst, src)):
         order.insert(d, s)
@@ -268,7 +286,9 @@ def view_concat(
     ndim0 = shapes[0].ndim
     for s in shapes[1:]:
         if s.ndim != ndim0:
-            raise PDGCShapeError("All input arrays must have the same number of dimensions")
+            raise PDGCShapeError(
+                "All input arrays must have the same number of dimensions"
+            )
     if stack:
         norm_axis = normalize_axis_tuple(axis, ndim0 + 1)[0]
         unified: list[int | SymDim] = []
@@ -331,7 +351,9 @@ def view_concat(
     return builder.wrap(nid)
 
 
-def view_stack(builder: GraphBuilder, arrays: Sequence[Any], axis: int = 0) -> TracedArray:
+def view_stack(
+    builder: GraphBuilder, arrays: Sequence[Any], axis: int = 0
+) -> TracedArray:
     return view_concat(builder, arrays, axis=axis, stack=True)
 
 

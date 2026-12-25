@@ -11,8 +11,8 @@ from ...exceptions import (
     PDGCTypeError,
     PDGCUnsupportedOpError,
 )
-from ...typing.dtypes import is_float_dtype, normalize_axis_tuple
-from ...typing.shapes import SymDim
+from ...typing.dtypes import is_float_dtype
+from ...typing.shapes import SymDim, normalize_axis_tuple
 from .elementwise import emit_binary, emit_comparison, emit_unary
 from .indexing import (
     reduce_max,
@@ -80,7 +80,9 @@ def linalg_norm(
             return reduce_min(builder, ab, axis=ax, keepdims=keepdims)
         if ord == 0:
             nz = emit_comparison(builder, ScalarOp.NE, arr, 0.0)
-            return reduce_sum(builder, builder.cast(nz, arr.dtype), axis=ax, keepdims=keepdims)
+            return reduce_sum(
+                builder, builder.cast(nz, arr.dtype), axis=ax, keepdims=keepdims
+            )
         if isinstance(ord, (int, float)) and not isinstance(ord, bool):
             p = float(ord)
             mag = emit_unary(builder, ScalarOp.ABS, arr, float_only=True)
@@ -124,10 +126,14 @@ def linalg_trace(
 ) -> TracedArray:
     if out is not None:
         raise PDGCUnsupportedOpError("In-place 'out=' is not supported for np.trace")
-    if isinstance(offset, (bool, np.bool_)) or not isinstance(offset, (int, np.integer)):
+    if isinstance(offset, (bool, np.bool_)) or not isinstance(
+        offset, (int, np.integer)
+    ):
         raise PDGCTypeError(f"np.trace offset must be int, got {offset!r}")
     if int(offset) != 0:
-        raise PDGCUnsupportedOpError(f"Non-zero offset={offset} is not supported for np.trace")
+        raise PDGCUnsupportedOpError(
+            f"Non-zero offset={offset} is not supported for np.trace"
+        )
     arr = builder.lift(a)
     shape = builder.dims.resolve_shape(arr.hybrid_shape)
     if shape.ndim < 2:
@@ -151,7 +157,9 @@ def linalg_trace(
         if inner_size == 0
         else np.arange(inner_size, dtype=np.int64).reshape(inner_shape)
     )
-    diag_grid = np.diagonal(grid, offset=0, axis1=ax1 - batch_ndim, axis2=ax2 - batch_ndim)
+    diag_grid = np.diagonal(
+        grid, offset=0, axis1=ax1 - batch_ndim, axis2=ax2 - batch_ndim
+    )
     out_inner = tuple(int(s) for s in diag_grid.shape)
     index_map = tuple(int(i) for i in diag_grid.reshape(-1))
     diag_shape = builder.dims.make_hybrid_shape(shape.batch_dims + out_inner)
@@ -283,7 +291,9 @@ def linalg_dot_general(
     )
     sa = builder.dims.resolve_shape(lhs.hybrid_shape)
     sb = builder.dims.resolve_shape(rhs.hybrid_shape)
-    b_prefix = tuple(_require_static(builder, d, "dot rhs prefix") for d in sb.dims[:-2])
+    b_prefix = tuple(
+        _require_static(builder, d, "dot rhs prefix") for d in sb.dims[:-2]
+    )
     b_last = _require_static(builder, sb.dims[-1], "dot rhs last dim")
     rhs_perm = (sb.ndim - 2,) + tuple(range(sb.ndim - 2)) + (sb.ndim - 1,)
     rhs_moved = view_transpose(builder, rhs, rhs_perm)

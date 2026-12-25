@@ -12,9 +12,9 @@ import pdgc.frontend.graph_builder
 from ...compiler.ir.tensor_ir import GraphInputSpec, TensorGraph, TracedProgram
 from ...compiler.runtime.cache import freeze_static_value
 from ...exceptions import PDGCShapeError, PDGCTypeError
-from ...typing.dtypes import normalize_axis_tuple, validate_dtype
+from ...typing.dtypes import validate_dtype
 from ...typing.pytree import tree_flatten, tree_unflatten
-from ...typing.shapes import HybridShape, SymDim
+from ...typing.shapes import HybridShape, SymDim, normalize_axis_tuple
 from .dim_inference import DimInference
 
 
@@ -28,7 +28,9 @@ class _LeafMeta:
     explicit_axes: dict[int, SymDim] | None
 
 
-def _normalize_int_indices(spec: int | Sequence[int], limit: int, label: str) -> tuple[int, ...]:
+def _normalize_int_indices(
+    spec: int | Sequence[int], limit: int, label: str
+) -> tuple[int, ...]:
     if isinstance(spec, (bool, np.bool_)):
         raise PDGCTypeError(f"{label} cannot be bool")
     if isinstance(spec, (int, np.integer)):
@@ -41,7 +43,9 @@ def _normalize_int_indices(spec: int | Sequence[int], limit: int, label: str) ->
     out: list[int] = []
     for idx in raw:
         if idx < 0 or idx >= limit:
-            raise IndexError(f"{label} index {idx} out of range for {limit} positional arguments")
+            raise IndexError(
+                f"{label} index {idx} out of range for {limit} positional arguments"
+            )
         if idx not in out:
             out.append(idx)
     return tuple(out)
@@ -69,7 +73,9 @@ def _parse_axis_map(spec: dict[Any, Any], ndim: int) -> dict[int, SymDim]:
         elif isinstance(raw_sym, str):
             sym = SymDim(raw_sym)
         else:
-            raise PDGCTypeError(f"Dynamic axis label must be str or SymDim, got {raw_sym!r}")
+            raise PDGCTypeError(
+                f"Dynamic axis label must be str or SymDim, got {raw_sym!r}"
+            )
         axis_map[ax] = sym
     return axis_map
 
@@ -84,7 +90,9 @@ def _collect_leaf_meta(
 ) -> None:
     if value is None:
         if spec is not None:
-            raise PDGCShapeError(f"Cannot attach dynamic_axes to None argument {prefix!r}")
+            raise PDGCShapeError(
+                f"Cannot attach dynamic_axes to None argument {prefix!r}"
+            )
         return
     if isinstance(value, tuple):
         if spec is not None:
@@ -124,7 +132,9 @@ def _collect_leaf_meta(
                 )
         for k in keys:
             sub_spec = None if spec is None else spec.get(k)
-            _collect_leaf_meta(value[k], sub_spec, argpos, f"{prefix}_{k}", is_diff, out)
+            _collect_leaf_meta(
+                value[k], sub_spec, argpos, f"{prefix}_{k}", is_diff, out
+            )
         return
     arr = np.asarray(value)
     if arr.dtype == np.dtype(object):
@@ -182,7 +192,9 @@ def trace_function(
                 pos_param_names.append(None)
         elif param.kind == inspect.Parameter.VAR_KEYWORD:
             has_var_kw = True
-    static_pos = set(_normalize_int_indices(static_argnums, len(example_args), "static_argnums"))
+    static_pos = set(
+        _normalize_int_indices(static_argnums, len(example_args), "static_argnums")
+    )
     static_names = _normalize_name_set(static_argnames)
     if not has_var_kw:
         unknown_static = static_names - set(sig.parameters.keys())
@@ -223,7 +235,9 @@ def trace_function(
         has_int = i in dyn_map
         has_name = pname is not None and pname in dyn_map
         if has_int and has_name:
-            raise PDGCShapeError(f"Duplicate dynamic_axes entry for arg {i} and name {pname!r}")
+            raise PDGCShapeError(
+                f"Duplicate dynamic_axes entry for arg {i} and name {pname!r}"
+            )
         if has_int:
             spec = dyn_map[i]
         elif has_name and pname is not None:
@@ -255,7 +269,8 @@ def trace_function(
     for meta in leaf_metas:
         if meta.explicit_axes is not None:
             shape_dims: list[int | SymDim] = [
-                meta.explicit_axes.get(ax, size) for ax, size in enumerate(meta.concrete_shape)
+                meta.explicit_axes.get(ax, size)
+                for ax, size in enumerate(meta.concrete_shape)
             ]
             pass1_shapes.append(HybridShape(tuple(shape_dims)))
         elif len(meta.concrete_shape) >= 1:
@@ -304,7 +319,9 @@ def trace_function(
             rename[sym] = SymDim(new_name)
     sym_dims = tuple(rename[s] for s in surviving)
     norm_shapes = [
-        HybridShape(tuple(rename[d] if isinstance(d, SymDim) else d for d in shape.dims))
+        HybridShape(
+            tuple(rename[d] if isinstance(d, SymDim) else d for d in shape.dims)
+        )
         for shape in resolved_shapes
     ]
     dims2 = DimInference()
@@ -351,7 +368,9 @@ def trace_function(
         )
         for spec in input_specs
     )
-    static_sig = tuple(sorted((k, freeze_static_value(v)) for k, v in static_values.items()))
+    static_sig = tuple(
+        sorted((k, freeze_static_value(v)) for k, v in static_values.items())
+    )
     signature_key: tuple[Any, ...] = (in_treedef, shape_sig, static_sig)
     return TracedProgram(
         graph=builder2.graph,

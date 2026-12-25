@@ -17,10 +17,9 @@ from ...exceptions import PDGCTypeError, PDGCUnsupportedOpError
 from ...typing.dtypes import (
     is_bool_dtype,
     is_float_dtype,
-    normalize_axis_tuple,
     validate_dtype,
 )
-from ...typing.shapes import HybridShape, SymDim
+from ...typing.shapes import HybridShape, SymDim, normalize_axis_tuple
 from .elementwise import emit_binary, emit_unary
 from .views import view_reshape, view_squeeze
 
@@ -81,7 +80,9 @@ def _emit_reduce(
             kept = [d for i, d in enumerate(cur_shape.dims) if i not in batch_axes]
             return view_reshape(builder, cur, tuple(kept))
         if not builder.allow_level1_ops:
-            raise PDGCUnsupportedOpError("Cross-batch reduction is not allowed inside cond")
+            raise PDGCUnsupportedOpError(
+                "Cross-batch reduction is not allowed inside cond"
+            )
         out_dims = []
         for i, d in enumerate(cur_shape.dims):
             if i in batch_axes:
@@ -95,7 +96,9 @@ def _emit_reduce(
             (cur.node_id,),
             out_shape,
             cur.dtype,
-            ReducePayload(axes=batch_axes, keepdims=keepdims, batch_ndim=cur_shape.batch_ndim),
+            ReducePayload(
+                axes=batch_axes, keepdims=keepdims, batch_ndim=cur_shape.batch_ndim
+            ),
         )
         cur = builder.wrap(nid)
     return cur

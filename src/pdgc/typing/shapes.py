@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from math import prod
 
@@ -24,15 +25,15 @@ class DimTerm:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "coeff", int(self.coeff))
-        object.__setattr__(
-            self, "dims", tuple(sorted(self.dims, key=lambda d: d.name))
-        )
+        object.__setattr__(self, "dims", tuple(sorted(self.dims, key=lambda d: d.name)))
 
     def eval(self, dim_values: dict[SymDim, int]) -> int:
         value = self.coeff
         for dim in self.dims:
             if dim not in dim_values:
-                raise PDGCShapeError(f"Missing concrete length for dynamic dim {dim.name}")
+                raise PDGCShapeError(
+                    f"Missing concrete length for dynamic dim {dim.name}"
+                )
             value *= int(dim_values[dim])
         return value
 
@@ -63,7 +64,9 @@ class DimExpr:
             merged[term.dims] = merged.get(term.dims, 0) + term.coeff
         out = tuple(
             DimTerm(c, dims)
-            for dims, c in sorted(merged.items(), key=lambda kv: tuple(d.name for d in kv[0]))
+            for dims, c in sorted(
+                merged.items(), key=lambda kv: tuple(d.name for d in kv[0])
+            )
             if c != 0
         )
         return DimExpr(out)
@@ -91,12 +94,16 @@ class HybridShape:
         for dim in self.dims:
             if isinstance(dim, SymDim):
                 normalized.append(dim)
-            elif isinstance(dim, (bool, np.bool_)) or not isinstance(dim, (int, np.integer)):
+            elif isinstance(dim, (bool, np.bool_)) or not isinstance(
+                dim, (int, np.integer)
+            ):
                 raise PDGCTypeError(f"Invalid shape dimension: {dim!r}")
             else:
                 iv = int(dim)
                 if iv < 0:
-                    raise PDGCShapeError(f"Shape dimension must be non-negative, got {iv}")
+                    raise PDGCShapeError(
+                        f"Shape dimension must be non-negative, got {iv}"
+                    )
                 normalized.append(iv)
         last_sym = max(
             (i for i, d in enumerate(normalized) if isinstance(d, SymDim)), default=-1
@@ -115,7 +122,9 @@ class HybridShape:
 
     @property
     def last_sym_index(self) -> int:
-        return max((i for i, d in enumerate(self.dims) if isinstance(d, SymDim)), default=-1)
+        return max(
+            (i for i, d in enumerate(self.dims) if isinstance(d, SymDim)), default=-1
+        )
 
     @property
     def batch_dims(self) -> tuple[int | SymDim, ...]:
@@ -123,7 +132,9 @@ class HybridShape:
 
     @property
     def inner_shape(self) -> tuple[int, ...]:
-        return tuple(int(d) for d in self.dims[self.last_sym_index + 1 :] if isinstance(d, int))
+        return tuple(
+            int(d) for d in self.dims[self.last_sym_index + 1 :] if isinstance(d, int)
+        )
 
     @property
     def batch_ndim(self) -> int:
@@ -155,10 +166,14 @@ class HybridShape:
         for dim in self.dims:
             if isinstance(dim, SymDim):
                 if dim not in dim_values:
-                    raise PDGCShapeError(f"Missing concrete length for dynamic dim {dim.name}")
+                    raise PDGCShapeError(
+                        f"Missing concrete length for dynamic dim {dim.name}"
+                    )
                 length = int(dim_values[dim])
                 if length < 0:
-                    raise PDGCShapeError(f"Negative concrete length for {dim.name}: {length}")
+                    raise PDGCShapeError(
+                        f"Negative concrete length for {dim.name}: {length}"
+                    )
                 out.append(length)
             else:
                 out.append(dim)
@@ -184,10 +199,41 @@ def broadcast_hybrid_shapes(s1: HybridShape, s2: HybridShape) -> HybridShape:
     return HybridShape(tuple(out))
 
 
+def normalize_axis_tuple(
+    axis: int | np.integer | Sequence[int | np.integer],
+    ndim: int,
+    allow_duplicate: bool = False,
+) -> tuple[int, ...]:
+    if isinstance(axis, (bool, np.bool_)):
+        raise PDGCTypeError("Axis cannot be bool")
+    if isinstance(axis, (int, np.integer)):
+        raw_axes = (int(axis),)
+    else:
+        raw_axes = tuple(
+            int(a)
+            for a in axis
+            if not isinstance(a, (bool, np.bool_)) and isinstance(a, (int, np.integer))
+        )
+        if len(raw_axes) != len(axis):
+            raise PDGCTypeError(f"Invalid axis specification: {axis!r}")
+    normalized: list[int] = []
+    seen: set[int] = set()
+    for a in raw_axes:
+        norm = a + ndim if a < 0 else a
+        if norm < 0 or norm >= ndim:
+            raise ValueError(f"Axis {a} out of bounds for array of dimension {ndim}")
+        if not allow_duplicate and norm in seen:
+            raise ValueError(f"Duplicate axis {norm}")
+        seen.add(norm)
+        normalized.append(norm)
+    return tuple(normalized)
+
+
 __all__ = [
     "SymDim",
     "DimTerm",
     "DimExpr",
     "HybridShape",
     "broadcast_hybrid_shapes",
+    "normalize_axis_tuple",
 ]

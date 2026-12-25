@@ -5,7 +5,6 @@ from .dtypes import (
     is_bool_dtype,
     is_float_dtype,
     is_int_dtype,
-    normalize_axis_tuple,
     validate_dtype,
 )
 from .pytree import (
@@ -16,7 +15,14 @@ from .pytree import (
     tree_map,
     tree_unflatten,
 )
-from .shapes import DimExpr, DimTerm, HybridShape, SymDim, broadcast_hybrid_shapes
+from .shapes import (
+    DimExpr,
+    DimTerm,
+    HybridShape,
+    SymDim,
+    broadcast_hybrid_shapes,
+    normalize_axis_tuple,
+)
 
 __all__ = [
     "validate_dtype",
