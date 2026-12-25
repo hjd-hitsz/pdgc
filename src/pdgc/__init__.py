@@ -21,6 +21,7 @@ from .exceptions import (
     PDGCUnsupportedOpError,
 )
 from .frontend import (
+    QPDiffStats,
     cond,
     custom_jvp,
     custom_op,
@@ -33,6 +34,9 @@ from .frontend import (
     jit,
     jvp,
     logsumexp,
+    qp_diff_stats,
+    qp_solve,
+    qp_solve_sparse,
     scan,
     scatter_add,
     scatter_add_2d,
@@ -131,6 +135,10 @@ __all__ = [
     "stop_gradient",
     "trsm",
     "logsumexp",
+    "QPDiffStats",
+    "qp_diff_stats",
+    "qp_solve",
+    "qp_solve_sparse",
     "SolverStatus",
     "SolverOptions",
     "SolverState",
