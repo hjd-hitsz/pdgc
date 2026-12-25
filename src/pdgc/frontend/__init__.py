@@ -18,6 +18,7 @@ from .ops.custom import custom_op
 from .ops.custom_ad import custom_jvp, custom_vjp, stop_gradient
 from .ops.indexing import logsumexp, scatter_add, scatter_add_2d
 from .ops.linalg import trsm
+from .ops.qp_diff import QPDiffStats, qp_diff_stats, qp_solve, qp_solve_sparse
 from .ops.scan import scan
 from .ops.vmap import VMapFunction, vmap
 from .tracer.dim_inference import DimInference
@@ -46,6 +47,10 @@ __all__ = [
     "custom_jvp",
     "stop_gradient",
     "trsm",
+    "QPDiffStats",
+    "qp_diff_stats",
+    "qp_solve",
+    "qp_solve_sparse",
     "logsumexp",
     "scan",
     "VMapFunction",
