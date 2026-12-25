@@ -21,6 +21,12 @@ from ..ir.tensor_ir import (
     TensorNode,
     TensorOp,
 )
+from ._block_symbolic import (
+    BlockSymbolicFactor,
+    analyze_block_sparse_pattern,
+    detect_banded_half_bandwidth,
+    qdldl_symbolic,
+)
 
 
 @dataclass(frozen=True)
@@ -169,39 +175,6 @@ def match_index_expr(
                 off = c if node.payload.scalar_op == ScalarOp.ADD else -c
                 return ("from_end", None, None, (), off, 1)
     return None
-
-
-def qdldl_symbolic(
-    n: int, ap: np.ndarray, ai: np.ndarray
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    etree, lnz, work = [-1] * n, [0] * n, [-1] * n
-    ap_l, ai_l = ap.tolist(), ai.tolist()
-    for k in range(n):
-        work[k] = k
-        for p in range(ap_l[k], ap_l[k + 1]):
-            i = ai_l[p]
-            while i < k and work[i] != k:
-                if etree[i] == -1:
-                    etree[i] = k
-                lnz[i] += 1
-                work[i] = k
-                i = etree[i]
-    lp_arr = np.empty(n + 1, dtype=np.int64)
-    lp_arr[0] = 0
-    lnz_arr = np.asarray(lnz, dtype=np.int64)
-    if n > 0:
-        np.cumsum(lnz_arr, out=lp_arr[1:])
-    li, lnext, work = [0] * int(lp_arr[n]), lp_arr[:-1].tolist(), [-1] * n
-    for k in range(n):
-        work[k] = k
-        for p in range(ap_l[k], ap_l[k + 1]):
-            i = ai_l[p]
-            while i < k and work[i] != k:
-                li[lnext[i]] = k
-                lnext[i] += 1
-                work[i] = k
-                i = etree[i]
-    return np.asarray(etree, dtype=np.int64), lnz_arr, lp_arr, np.asarray(li, dtype=np.int64)
 
 
 def analyze_sparse_pattern(
@@ -366,6 +339,7 @@ def analyze_csc_matrix(
 
 
 __all__ = [
+    "BlockSymbolicFactor",
     "SparseTermIndices",
     "SymbolicSparseFactor",
     "SparseVarAccess",
@@ -373,6 +347,8 @@ __all__ = [
     "SparseGNPlan",
     "match_index_expr",
     "qdldl_symbolic",
+    "detect_banded_half_bandwidth",
+    "analyze_block_sparse_pattern",
     "analyze_sparse_pattern",
     "analyze_csc_matrix",
 ]
