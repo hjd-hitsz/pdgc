@@ -114,6 +114,7 @@ class LLVMJITEngine:
 
         if opt > 0:
             pto = llvm.create_pipeline_tuning_options(speed_level=opt)
+            pto.loop_vectorization = False
             pb = llvm.create_pass_builder(tm, pto)
             pb.getModulePassManager().run(llmod, pb)
 
