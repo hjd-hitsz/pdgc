@@ -29,6 +29,20 @@ from ._solver_newton_cg import (
     newton_cg_workspace_bytes,
     trust_region_newton_cg_workspace_bytes,
 )
+from ._solver_qp_dense import (
+    batched_qp_workspace_bytes,
+    emit_batched_qp_module,
+    emit_qp_dense_core_fn,
+    emit_qp_dense_module,
+    qp_dense_workspace_bytes,
+)
+from ._solver_qp_sparse import (
+    SparseKKTSymbolic,
+    build_sparse_kkt_symbolic,
+    emit_qp_sparse_core_fn,
+    emit_qp_sparse_module,
+    qp_sparse_workspace_bytes,
+)
 
 __all__ = [
     "lbfgs_workspace_bytes",
@@ -43,6 +57,11 @@ __all__ = [
     "newton_cg_workspace_bytes",
     "trust_region_newton_cg_workspace_bytes",
     "batched_newton_workspace_bytes",
+    "qp_dense_workspace_bytes",
+    "batched_qp_workspace_bytes",
+    "qp_sparse_workspace_bytes",
+    "SparseKKTSymbolic",
+    "build_sparse_kkt_symbolic",
     "emit_lbfgs_module",
     "emit_bfgs_module",
     "emit_batched_bfgs_module",
@@ -55,4 +74,9 @@ __all__ = [
     "emit_alm_module",
     "emit_alm_lbfgs_module",
     "emit_alm_newton_cg_module",
+    "emit_qp_dense_core_fn",
+    "emit_qp_dense_module",
+    "emit_batched_qp_module",
+    "emit_qp_sparse_core_fn",
+    "emit_qp_sparse_module",
 ]
