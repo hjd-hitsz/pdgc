@@ -62,6 +62,7 @@ def discover_sparse_gn_structure(
     bad_ops = {
         tir.TensorOp.BATCH_REDUCE_SUM, tir.TensorOp.BATCH_REDUCE_MAX, tir.TensorOp.BATCH_REDUCE_MIN,
         tir.TensorOp.SCATTER_ADD, tir.TensorOp.SCATTER_ADD_WINDOW, tir.TensorOp.SCATTER_ADD_2D,
+        tir.TensorOp.AFFINE_SLICE, tir.TensorOp.AFFINE_SCATTER_ADD,
         tir.TensorOp.BATCH_PERMUTE, tir.TensorOp.MATMUL, tir.TensorOp.CHOLESKY,
         tir.TensorOp.TRSM, tir.TensorOp.LU_SOLVE,
     }
@@ -172,6 +173,7 @@ def _extract_and_merge_term(
         if (
             not isinstance(st, kir.BatchLoop) or st.loop_dims not in ((), exp_dims)
             or st.scatters or st.reductions or st.sparse_accums or st.csc_accums
+            or st.strided_stores
         ):
             raise PDGCCompileError(f"Unsupported stage in sparse term {tkir.name!r}")
         roff, nmap = len(sg.regions), {}

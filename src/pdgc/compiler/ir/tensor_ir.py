@@ -10,6 +10,8 @@ from ...typing.dtypes import validate_dtype
 from ...typing.pytree import PyTreeDef
 from ...typing.shapes import HybridShape, SymDim
 from ._tensor_payloads import (
+    AffineScatterAddPayload,
+    AffineSlicePayload,
     BatchPermutePayload,
     BroadcastPayload,
     CholeskyPayload,
@@ -49,6 +51,8 @@ class TensorOp(Enum):
     ELEMENTWISE = "elementwise"
     BROADCAST = "broadcast"
     SLICE_INNER = "slice_inner"
+    AFFINE_SLICE = "affine_slice"
+    AFFINE_SCATTER_ADD = "affine_scatter_add"
     CONCAT_INNER = "concat_inner"
     RESHAPE_INNER = "reshape_inner"
     BATCH_PERMUTE = "batch_permute"
@@ -174,6 +178,8 @@ __all__ = [
     "ElementwisePayload",
     "BroadcastPayload",
     "SliceInnerPayload",
+    "AffineSlicePayload",
+    "AffineScatterAddPayload",
     "ConcatInnerPayload",
     "ReshapeInnerPayload",
     "BatchPermutePayload",

@@ -8,6 +8,8 @@ from ...exceptions import PDGCShapeError, PDGCTypeError
 from ...typing.dtypes import is_float_dtype
 from ...typing.shapes import HybridShape
 from ..ir.tensor_ir import (
+    AffineScatterAddPayload,
+    AffineSlicePayload,
     BatchPermutePayload,
     BroadcastPayload,
     ConcatInnerPayload,
@@ -185,6 +187,40 @@ class GraphEmitter:
             SliceInnerPayload(index_map=index_map, out_inner=out_inner),
         )
 
+    def affine_slice(
+        self,
+        node_id: int,
+        offset: int,
+        out_inner: tuple[int, ...],
+        strides: tuple[int, ...],
+    ) -> int:
+        src = self.node(node_id)
+        out_shape = HybridShape(src.shape.batch_dims + out_inner)
+        return self.add_node(
+            TensorOp.AFFINE_SLICE,
+            (node_id,),
+            out_shape,
+            src.dtype,
+            AffineSlicePayload(offset=offset, out_inner=out_inner, strides=strides),
+        )
+
+    def affine_scatter_add(
+        self,
+        values_id: int,
+        offset: int,
+        target_inner: tuple[int, ...],
+        strides: tuple[int, ...],
+    ) -> int:
+        val = self.node(values_id)
+        out_shape = HybridShape(val.shape.batch_dims + target_inner)
+        return self.add_node(
+            TensorOp.AFFINE_SCATTER_ADD,
+            (values_id,),
+            out_shape,
+            val.dtype,
+            AffineScatterAddPayload(offset=offset, target_inner=target_inner, strides=strides),
+        )
+
     def concat_inner(
         self,
         arg_ids: tuple[int, ...],
@@ -238,9 +274,22 @@ class GraphEmitter:
             ReducePayload(axes=sorted_axes, keepdims=keepdims, batch_ndim=src.shape.batch_ndim),
         )
 
-    def matmul(self, a_id: int, b_id: int, out_shape: HybridShape) -> int:
+    def matmul(
+        self,
+        a_id: int,
+        b_id: int,
+        out_shape: HybridShape,
+        trans_a: bool = False,
+        trans_b: bool = False,
+    ) -> int:
         dtype = self.node(a_id).dtype
-        return self.add_node(TensorOp.MATMUL, (a_id, b_id), out_shape, dtype, MatmulPayload())
+        return self.add_node(
+            TensorOp.MATMUL,
+            (a_id, b_id),
+            out_shape,
+            dtype,
+            MatmulPayload(trans_a=trans_a, trans_b=trans_b),
+        )
 
     def trsm(
         self,

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
+from math import prod
 
 from ...exceptions import PDGCCompileError, PDGCShapeError, PDGCUnsupportedOpError
 from ...typing.shapes import HybridShape, SymDim
 from ..autodiff._graph_ops import GraphEmitter
 from ..ir.tensor_ir import (
+    AffineScatterAddPayload,
+    AffineSlicePayload,
     BatchPermutePayload,
     ConcatInnerPayload,
     CondOutPayload,
@@ -245,6 +248,34 @@ def lift_graph_vmap(
         elif op in (TensorOp.SLICE_INNER, TensorOp.RESHAPE_INNER, TensorOp.STOP_GRADIENT):
             id_map[node.id] = em.add_node(
                 op, (id_map[node.args[0]],), lifted_shape, node.dtype, payload
+            )
+        elif op == TensorOp.AFFINE_SLICE:
+            assert isinstance(payload, AffineSlicePayload)
+            new_ap = (
+                AffineSlicePayload(
+                    offset=payload.offset,
+                    out_inner=(batch_dim, *payload.out_inner),
+                    strides=(graph.nodes[node.args[0]].shape.inner_size, *payload.strides),
+                )
+                if isinstance(batch_dim, int) and node.shape.is_static
+                else payload
+            )
+            id_map[node.id] = em.add_node(
+                op, (id_map[node.args[0]],), lifted_shape, node.dtype, new_ap
+            )
+        elif op == TensorOp.AFFINE_SCATTER_ADD:
+            assert isinstance(payload, AffineScatterAddPayload)
+            new_sp = (
+                AffineScatterAddPayload(
+                    offset=payload.offset,
+                    target_inner=(batch_dim, *payload.target_inner),
+                    strides=(prod(payload.target_inner), *payload.strides),
+                )
+                if isinstance(batch_dim, int) and node.shape.is_static
+                else payload
+            )
+            id_map[node.id] = em.add_node(
+                op, (id_map[node.args[0]],), lifted_shape, node.dtype, new_sp
             )
         elif op == TensorOp.CONCAT_INNER:
             assert isinstance(payload, ConcatInnerPayload)

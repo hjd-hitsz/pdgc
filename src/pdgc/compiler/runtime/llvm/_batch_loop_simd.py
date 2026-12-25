@@ -1,20 +1,23 @@
 from __future__ import annotations
 
+from math import prod
 from typing import Any
 
 import llvmlite.ir as ir
 import numpy as np
 
 from ....typing.dtypes import is_bool_dtype, is_float_dtype
-from ....typing.shapes import HybridShape, SymDim
+from ....typing.shapes import SymDim
 from ...ir.kernel_ir import (
     BatchLoop,
     BufferSpec,
     DirectLoad,
+    DirectStore,
     ReduceOpKind,
     ReduceStore,
     ScalarLoad,
     ScalarNode,
+    StridedLoad,
     WorkspaceBuf,
 )
 from ...ir.op_registry import scalar_op_specs
@@ -40,23 +43,49 @@ from ._simd_emit import (
 from .scalar_emit import dtype_to_llvm, emit_cast, llvm_const
 
 
-def _is_stride1_dim0(shape: HybridShape, dim_map: tuple[int | None, ...]) -> bool:
-    if shape.inner_size != 1 or dim_map.count(0) != 1:
+def _is_stride1_axis(
+    loop_dims: tuple[SymDim | int, ...],
+    dim_map: tuple[int | None, ...],
+    inner_shape: tuple[int, ...],
+    axis: int,
+) -> bool:
+    if prod(inner_shape) != 1 or dim_map.count(axis) != 1:
         return False
-    pos = dim_map.index(0)
-    for idx, mapped in enumerate(dim_map):
-        if idx != pos and mapped is not None:
-            return False
-    return all(dim == 1 for dim in shape.batch_dims[pos + 1 :])
+    pos = dim_map.index(axis)
+    return all(
+        m is None or (isinstance(loop_dims[m], int) and loop_dims[m] == 1)
+        for m in dim_map[pos + 1 :]
+    )
+
+
+def _simd_base_offset(
+    builder: Any,
+    loop_dims: tuple[SymDim | int, ...],
+    dim_map: tuple[int | None, ...],
+    outer_vars: list[Any],
+    sym_vals: dict[SymDim, Any],
+    inner_size: int,
+) -> Any:
+    i64 = ir.IntType(64)
+    inner_ax = len(loop_dims) - 1
+    off: Any = ir.Constant(i64, 0)
+    for mapped in dim_map:
+        if mapped is None:
+            continue
+        d = loop_dims[mapped]
+        dim_len = sym_vals[d] if isinstance(d, SymDim) else ir.Constant(i64, int(d))
+        idx_v = ir.Constant(i64, 0) if mapped == inner_ax else outer_vars[mapped]
+        off = builder.add(builder.mul(off, dim_len), idx_v)
+    return builder.mul(off, ir.Constant(i64, inner_size))
 
 
 def check_simd_batch_loop(
     stage: BatchLoop,
     specs: dict[str, BufferSpec | WorkspaceBuf],
 ) -> tuple[np.dtype, int] | None:
-    if len(stage.loop_dims) != 1 or stage.body.regions:
+    if not stage.loop_dims or stage.body.regions:
         return None
-    if stage.scatters or stage.sparse_accums or stage.csc_accums:
+    if stage.scatters or stage.sparse_accums or stage.csc_accums or stage.strided_stores:
         return None
     if not stage.stores and not stage.reductions:
         return None
@@ -69,21 +98,44 @@ def check_simd_batch_loop(
     if width <= 1:
         return None
 
+    inner_ax = len(stage.loop_dims) - 1
+    inner_dim = stage.loop_dims[inner_ax]
+    if isinstance(inner_dim, int) and inner_dim < width:
+        return None
+
     for ld in stage.loads:
-        if not isinstance(ld, (DirectLoad, ScalarLoad)) or ld.dtype != dt:
+        if not isinstance(ld, (DirectLoad, ScalarLoad, StridedLoad)) or ld.dtype != dt:
             return None
-        if isinstance(ld, DirectLoad) and 0 in ld.dim_map:
-            if len(ld.node_ids) != 1 or not _is_stride1_dim0(specs[ld.buf_name].shape, ld.dim_map):
+        if isinstance(ld, DirectLoad):
+            if prod(ld.inner_shape) != 1:
+                return None
+            if inner_ax in ld.dim_map and (
+                len(ld.node_ids) != 1
+                or not _is_stride1_axis(stage.loop_dims, ld.dim_map, ld.inner_shape, inner_ax)
+            ):
+                return None
+        elif isinstance(ld, StridedLoad):
+            if prod(ld.inner_shape) != 1 or len(ld.node_ids) != 1:
+                return None
+            stride_map = dict(ld.axis_strides)
+            if inner_ax in ld.dim_map:
+                if (
+                    inner_ax in stride_map
+                    or ld.batch_inner_stride != 1
+                    or not _is_stride1_axis(stage.loop_dims, ld.dim_map, (), inner_ax)
+                ):
+                    return None
+            elif inner_ax in stride_map and stride_map[inner_ax] != 1:
                 return None
 
     for st in stage.stores:
         if len(st.node_ids) != 1 or st.node_ids[0] is None:
             return None
-        if not _is_stride1_dim0(specs[st.buf_name].shape, st.dim_map):
+        if not _is_stride1_axis(stage.loop_dims, st.dim_map, st.inner_shape, inner_ax):
             return None
 
     for red in stage.reductions:
-        if 0 in red.out_dim_map:
+        if prod(red.inner_shape) != 1 or inner_ax in red.out_dim_map:
             return None
 
     op_specs = scalar_op_specs()
@@ -169,6 +221,7 @@ def emit_simd_batch_loop(
     stage: BatchLoop,
     buf_ptrs: dict[str, Any],
     sym_vals: dict[SymDim, Any],
+    outer_vars: list[Any],
     start_v: Any,
     end_v: Any,
     dtype: np.dtype,
@@ -180,6 +233,7 @@ def emit_simd_batch_loop(
     ty = dtype_to_llvm(dtype)
     vty = vec_type(dtype, width)
     fma_fn = declare_vec_fmuladd(module, dtype, width)
+    inner_ax = len(stage.loop_dims) - 1
     cmp_ops = {
         ScalarOp.LT: "<", ScalarOp.LE: "<=", ScalarOp.GT: ">",
         ScalarOp.GE: ">=", ScalarOp.EQ: "==", ScalarOp.NE: "!=",
@@ -199,16 +253,69 @@ def emit_simd_batch_loop(
     fma_adds, fma_reds, fused_muls = _analyze_fma_patterns(stage, dtype)
 
     invariant_loads: dict[int, Any] = {}
-    stride1_loads: list[DirectLoad] = []
+    stride1_loads: list[tuple[DirectLoad | StridedLoad, Any]] = []
     for ld in stage.loads:
-        if isinstance(ld, ScalarLoad) or (isinstance(ld, DirectLoad) and 0 not in ld.dim_map):
+        if isinstance(ld, ScalarLoad):
             ptr = buf_ptrs[ld.buf_name]
             for k, nid in enumerate(ld.node_ids):
                 invariant_loads[nid] = emit_splat(
                     builder, builder.load(builder.gep(ptr, [ir.Constant(i64, k)])), width
                 )
         elif isinstance(ld, DirectLoad):
-            stride1_loads.append(ld)
+            ptr = buf_ptrs[ld.buf_name]
+            if inner_ax not in ld.dim_map:
+                base = _simd_base_offset(
+                    builder,
+                    stage.loop_dims,
+                    ld.dim_map,
+                    outer_vars,
+                    sym_vals,
+                    prod(ld.inner_shape),
+                )
+                for k, nid in enumerate(ld.node_ids):
+                    pos = builder.add(base, ir.Constant(i64, k))
+                    invariant_loads[nid] = emit_splat(
+                        builder, builder.load(builder.gep(ptr, [pos])), width
+                    )
+            else:
+                base = _simd_base_offset(
+                    builder, stage.loop_dims, ld.dim_map, outer_vars, sym_vals, 1
+                )
+                stride1_loads.append((ld, builder.gep(ptr, [base])))
+        elif isinstance(ld, StridedLoad):
+            ptr = buf_ptrs[ld.buf_name]
+            base = _simd_base_offset(
+                builder,
+                stage.loop_dims,
+                ld.dim_map,
+                outer_vars,
+                sym_vals,
+                ld.batch_inner_stride,
+            )
+            if ld.base_offset != 0:
+                base = builder.add(base, ir.Constant(i64, ld.base_offset))
+            has_inner_stride = inner_ax in ld.dim_map
+            for ax, st in ld.axis_strides:
+                if ax == inner_ax:
+                    has_inner_stride = True
+                else:
+                    term = (
+                        outer_vars[ax]
+                        if st == 1
+                        else builder.mul(outer_vars[ax], ir.Constant(i64, st))
+                    )
+                    base = builder.add(base, term)
+            if has_inner_stride:
+                stride1_loads.append((ld, builder.gep(ptr, [base])))
+            else:
+                invariant_loads[ld.node_ids[0]] = emit_splat(
+                    builder, builder.load(builder.gep(ptr, [base])), width
+                )
+
+    store_bases: list[tuple[DirectStore, Any]] = []
+    for st in stage.stores:
+        base = _simd_base_offset(builder, stage.loop_dims, st.dim_map, outer_vars, sym_vals, 1)
+        store_bases.append((st, builder.gep(buf_ptrs[st.buf_name], [base])))
 
     red_slots: list[tuple[int, ReduceStore, int, int, Any, Any]] = []
     for r_idx, red in enumerate(stage.reductions):
@@ -218,9 +325,14 @@ def emit_simd_batch_loop(
             else (float("-inf") if red.kind == ReduceOpKind.MAX else float("inf"))
         )
         init_vec = vec_const(dtype, width, init_scalar)
+        base = _simd_base_offset(
+            builder, stage.loop_dims, red.out_dim_map, outer_vars, sym_vals, prod(red.inner_shape)
+        )
         for k, nid in enumerate(red.node_ids):
             if nid is not None:
-                red_slots.append((r_idx, red, k, nid, buf_ptrs[red.buf_name], init_vec))
+                pos = builder.add(base, ir.Constant(i64, k))
+                tgt_ptr = builder.gep(buf_ptrs[red.buf_name], [pos])
+                red_slots.append((r_idx, red, k, nid, tgt_ptr, init_vec))
 
     pre_bb = builder.block
     cond_bb = fn.append_basic_block(f"{tag}_vc")
@@ -240,8 +352,8 @@ def emit_simd_batch_loop(
 
     vals: dict[int, Any] = dict(invariant_loads)
     dtypes: dict[int, np.dtype] = {}
-    for ld in stride1_loads:
-        vals[ld.node_ids[0]] = emit_vec_load(builder, buf_ptrs[ld.buf_name], iv, dtype, width)
+    for ld, base_ptr in stride1_loads:
+        vals[ld.node_ids[0]] = emit_vec_load(builder, base_ptr, iv, dtype, width)
 
     for node in stage.body.nodes:
         dtypes[node.id] = node.dtype
@@ -322,14 +434,13 @@ def emit_simd_batch_loop(
                 vals[int(node.args[0])], vals[int(node.args[1])], vals[int(node.args[2])]
             )
 
-    for st in stage.stores:
+    for st, base_ptr in store_bases:
         nid = st.node_ids[0]
         assert nid is not None
         out_v = vals[nid]
-        ptr = buf_ptrs[st.buf_name]
         if st.accumulate:
-            out_v = builder.fadd(emit_vec_load(builder, ptr, iv, dtype, width), out_v)
-        emit_vec_store(builder, out_v, ptr, iv, dtype, width)
+            out_v = builder.fadd(emit_vec_load(builder, base_ptr, iv, dtype, width), out_v)
+        emit_vec_store(builder, out_v, base_ptr, iv, dtype, width)
 
     for slot, phi in zip(red_slots, red_phis):
         r_idx, red, k, nid, _, _ = slot
@@ -349,9 +460,8 @@ def emit_simd_batch_loop(
     builder.branch(cond_bb)
     builder.position_at_end(done_bb)
 
-    for (_, red, k, _, ptr, _), phi in zip(red_slots, red_phis):
-        pos = builder.gep(ptr, [ir.Constant(i64, k)])
-        old_s = builder.load(pos)
+    for (_, red, _, _, tgt_ptr, _), phi in zip(red_slots, red_phis):
+        old_s = builder.load(tgt_ptr)
         if red.kind == ReduceOpKind.SUM:
             red_s = builder.call(
                 declare_vec_reduce_fadd(module, dtype, width), [llvm_const(dtype, 0.0), phi]
@@ -365,7 +475,7 @@ def emit_simd_batch_loop(
             red_s = builder.call(declare_vec_reduce_fmin(module, dtype, width), [phi])
             intr = module.declare_intrinsic("llvm.minimum", [ty], ir.FunctionType(ty, [ty, ty]))
             comb = builder.call(intr, [old_s, red_s])
-        builder.store(comb, pos)
+        builder.store(comb, tgt_ptr)
 
     builder.branch(after_vec_bb)
     builder.position_at_end(after_vec_bb)

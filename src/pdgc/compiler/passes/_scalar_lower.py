@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from itertools import product
+from math import prod
 from typing import Any
 
 import numpy as np
@@ -20,6 +21,7 @@ from ..ir.tensor_ir import (
     DimSizePayload,
     ElementwisePayload,
     EnvArgPayload,
+    MatmulPayload,
     OpaqueCallPayload,
     ReducePayload,
     ScalarOp,
@@ -43,6 +45,8 @@ def emit_scalar_body(
     node: TensorNode,
     arg_scalars: list[tuple[int, ...]],
     arg_shapes: list[HybridShape],
+    out_inner: tuple[int, ...],
+    arg_inners: list[tuple[int, ...]],
     regions_by_id: dict[int, TensorCondRegion],
     emitted_regions: dict[int, list[tuple[int, ...]]],
     resolve_env_node: Any,
@@ -53,11 +57,13 @@ def emit_scalar_body(
         sgraph.nodes.append(ScalarNode(sid, op, args, dtype))
         return sid
 
-    out_inner = node.shape.inner_shape
-    out_size = node.shape.inner_size
+    out_size = prod(out_inner)
 
     if node.op == TensorOp.CONST:
-        return tuple(emit_sn(ScalarOp.CONST, (v,), node.dtype) for v in const_inner_scalars(node))
+        return tuple(
+            emit_sn(ScalarOp.CONST, (v,), node.dtype)
+            for v in const_inner_scalars(node, out_inner)
+        )
     if node.op == TensorOp.DIM_SIZE:
         assert isinstance(node.payload, DimSizePayload)
         return (emit_sn(ScalarOp.DIM_SIZE, (node.payload.sym,), node.dtype),)
@@ -72,7 +78,7 @@ def emit_scalar_body(
         return tuple(src[k] for k in node.payload.index_map)
     if node.op == TensorOp.BROADCAST:
         src = arg_scalars[0]
-        src_in = arg_shapes[0].inner_shape
+        src_in = arg_inners[0]
         if out_size == 0:
             return ()
         return tuple(
@@ -86,14 +92,15 @@ def emit_scalar_body(
         res: list[int] = []
         for coord in product(*(range(d) for d in out_inner)):
             sargs = tuple(
-                arg_scalars[i][inner_flat_index(coord, out_inner, arg_shapes[i].inner_shape)]
+                arg_scalars[i][inner_flat_index(coord, out_inner, arg_inners[i])]
                 for i in range(len(arg_scalars))
             )
             res.append(emit_sn(node.payload.scalar_op, sargs, node.dtype))
         return tuple(res)
     if node.op == TensorOp.CONCAT_INNER:
         assert isinstance(node.payload, ConcatInnerPayload)
-        in_ax = node.payload.axis - node.shape.batch_ndim
+        prefix_ndim = node.shape.ndim - len(out_inner)
+        in_ax = node.payload.axis - prefix_ndim
         if in_ax < 0 or in_ax >= len(out_inner):
             raise PDGCShapeError(
                 f"Invalid CONCAT_INNER axis {node.payload.axis} for shape {node.shape.dims}"
@@ -106,14 +113,14 @@ def emit_scalar_body(
                 inp_idx = coord[in_ax]
                 sub_c = coord[:in_ax] + coord[in_ax + 1 :]
                 flat = 0
-                for c, dim in zip(sub_c, arg_shapes[inp_idx].inner_shape):
+                for c, dim in zip(sub_c, arg_inners[inp_idx]):
                     flat = flat * dim + c
                 res.append(arg_scalars[inp_idx][flat])
             return tuple(res)
         cum: list[int] = []
         acc = 0
-        for sh in arg_shapes:
-            acc += sh.inner_shape[in_ax]
+        for sh in arg_inners:
+            acc += sh[in_ax]
             cum.append(acc)
         for coord in product(*(range(d) for d in out_inner)):
             pos = coord[in_ax]
@@ -126,7 +133,7 @@ def emit_scalar_body(
                 base = bound
             sub_c = coord[:in_ax] + (pos - base,) + coord[in_ax + 1 :]
             flat = 0
-            for c, dim in zip(sub_c, arg_shapes[inp_idx].inner_shape):
+            for c, dim in zip(sub_c, arg_inners[inp_idx]):
                 flat = flat * dim + c
             res.append(arg_scalars[inp_idx][flat])
         return tuple(res)
@@ -137,9 +144,10 @@ def emit_scalar_body(
         TensorOp.INNER_LOGSUMEXP,
     ):
         assert isinstance(node.payload, ReducePayload)
-        src_in = arg_shapes[0].inner_shape
+        src_in = arg_inners[0]
         src_s = arg_scalars[0]
-        red_in_axes = {ax - node.payload.batch_ndim for ax in node.payload.axes}
+        split_axis = arg_shapes[0].ndim - len(src_in)
+        red_in_axes = {ax - split_axis for ax in node.payload.axes}
         groups: dict[tuple[int, ...], list[int]] = {
             oc: [] for oc in product(*(range(d) for d in out_inner))
         }
@@ -200,11 +208,15 @@ def emit_scalar_body(
                     res.append(acc_id)
         return tuple(res)
     if node.op == TensorOp.MATMUL:
+        assert isinstance(node.payload, MatmulPayload)
+        trans_a, trans_b = node.payload.trans_a, node.payload.trans_b
         a_in, b_in = arg_shapes[0].inner_shape, arg_shapes[1].inner_shape
         a_s, b_s = arg_scalars[0], arg_scalars[1]
-        m = a_in[0] if len(a_in) == 2 else 1
-        k_dim = a_in[1] if len(a_in) == 2 else a_in[0]
-        n = b_in[1] if len(b_in) == 2 else 1
+        if len(a_in) == 2:
+            m, k_dim = (a_in[1], a_in[0]) if trans_a else (a_in[0], a_in[1])
+        else:
+            m, k_dim = 1, a_in[0]
+        n = (b_in[0] if trans_b else b_in[1]) if len(b_in) == 2 else 1
         res = []
         for i in range(m):
             for j in range(n):
@@ -212,11 +224,13 @@ def emit_scalar_body(
                     zero_v: Any = 0.0 if is_float_dtype(node.dtype) else 0
                     res.append(emit_sn(ScalarOp.CONST, (zero_v,), node.dtype))
                 else:
-                    acc_id = emit_sn(ScalarOp.MUL, (a_s[i * k_dim], b_s[j]), node.dtype)
+                    a0 = a_s[i] if trans_a else a_s[i * k_dim]
+                    b0 = b_s[j * k_dim] if trans_b else b_s[j]
+                    acc_id = emit_sn(ScalarOp.MUL, (a0, b0), node.dtype)
                     for kk in range(1, k_dim):
-                        p_id = emit_sn(
-                            ScalarOp.MUL, (a_s[i * k_dim + kk], b_s[kk * n + j]), node.dtype
-                        )
+                        ak = a_s[kk * m + i] if trans_a else a_s[i * k_dim + kk]
+                        bk = b_s[j * k_dim + kk] if trans_b else b_s[kk * n + j]
+                        p_id = emit_sn(ScalarOp.MUL, (ak, bk), node.dtype)
                         acc_id = emit_sn(ScalarOp.ADD, (acc_id, p_id), node.dtype)
                     res.append(acc_id)
         return tuple(res)
@@ -277,8 +291,18 @@ def _lower_branch_graph(
     for node in branch.nodes:
         arg_s = [scalar_vals[a] for a in node.args]
         arg_sh = [branch.nodes[a].shape for a in node.args]
+        arg_in = [s.inner_shape for s in arg_sh]
         scalar_vals[node.id] = emit_scalar_body(
-            sgraph, node, arg_s, arg_sh, regions_by_id, emitted_regions, resolve_env, resolve_cond
+            sgraph,
+            node,
+            arg_s,
+            arg_sh,
+            node.shape.inner_shape,
+            arg_in,
+            regions_by_id,
+            emitted_regions,
+            resolve_env,
+            resolve_cond,
         )
 
     flat_outs: list[int] = []

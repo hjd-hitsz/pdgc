@@ -23,6 +23,7 @@ from ....typing.shapes import SymDim
 from ...ir.kernel_ir import BatchLoop, KernelIR, SmallLinalgStage
 from ..abi import KernelStatus, WorkspacePlan, WorkspacePool
 from ..parallel import dispatch_range_chunks
+from ._blas_symbols import required_blas_symbols
 from ._disk_cache import DiskObjectCache
 from ._simd_emit import detect_simd_width
 from .kernel_emit import emit_kernel_module, range_entry_name
@@ -73,6 +74,7 @@ class LLVMJITEngine:
         target = llvm.Target.from_triple(triple)
         tm = target.create_target_machine(cpu=cpu, features=feats.flatten(), opt=opt)
         primary = export_symbols[0]
+        blas_syms = required_blas_symbols(ir_text)
 
         cache_enabled = self.disk_cache.enabled()
         cache_key = ""
@@ -89,6 +91,8 @@ class LLVMJITEngine:
             if cached_obj is not None:
                 lljit = llvm.create_lljit_compiler(tm)
                 jb = llvm.JITLibraryBuilder().add_object_img(cached_obj).add_current_process()
+                for sym_name, sym_addr in blas_syms.items():
+                    jb = jb.import_symbol(sym_name, sym_addr)
                 for sym in export_symbols:
                     jb = jb.export_symbol(sym)
                 rt = jb.link(lljit, f"{primary}_lib")
@@ -116,6 +120,8 @@ class LLVMJITEngine:
         optimized_ir = str(llmod)
         lljit = llvm.create_lljit_compiler(tm)
         jb = llvm.JITLibraryBuilder().add_ir(optimized_ir).add_current_process()
+        for sym_name, sym_addr in blas_syms.items():
+            jb = jb.import_symbol(sym_name, sym_addr)
         for sym in export_symbols:
             jb = jb.export_symbol(sym)
         rt = jb.link(lljit, f"{primary}_lib")
@@ -207,7 +213,7 @@ class LLVMKernel:
             ctypes.c_int64,
         )(self._fn_address)
         self._range_cfn: Any | None = None
-        self._range_dim: SymDim | None = None
+        self._range_dim: SymDim | int | None = None
         if self._range_fn_address is not None:
             self._range_cfn = ctypes.CFUNCTYPE(
                 ctypes.c_int32,
@@ -315,13 +321,17 @@ class LLVMKernel:
         _, total_ws = self._ws_plan.resolve(dim_values)
         range_cfn = self._range_cfn
         range_dim = self._range_dim
+        b0 = (
+            (int(dim_values[range_dim]) if isinstance(range_dim, SymDim) else int(range_dim))
+            if range_dim is not None
+            else 0
+        )
         use_parallel = (
             range_cfn is not None
             and range_dim is not None
-            and RuntimeConfig.effective_threads(int(dim_values[range_dim])) > 1
+            and RuntimeConfig.effective_threads(b0) > 1
         )
         if use_parallel and range_cfn is not None and range_dim is not None:
-            b0 = int(dim_values[range_dim])
             simd_align = max((detect_simd_width(spec.dtype) for spec in kir.outputs), default=1)
             sym_i = sym_vals.ctypes.data
             in_i = ctypes.addressof(in_ptrs)

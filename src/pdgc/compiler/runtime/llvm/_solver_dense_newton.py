@@ -5,11 +5,14 @@ from typing import Any
 import llvmlite.ir as ir
 import numpy as np
 
+from ....config import RuntimeConfig
 from ....typing.pytree import FlatLayout
 from ....typing.shapes import SymDim
 from ...ir.kernel_ir import KernelIR
 from ..abi import KernelStatus, WorkspacePlan
 from . import _solver_common as _sc
+from ._blas_symbols import declare_potrf, declare_potrs
+from ._ir_kit import emit_counted_loop
 from .kernel_emit import emit_kernel_into_module
 from .scalar_emit import dtype_to_llvm, llvm_const
 
@@ -26,8 +29,8 @@ def dense_newton_workspace_bytes(
 
 
 def _emit_dyn_chol_solve_fn(module: ir.Module, dtype: np.dtype) -> ir.Function:
-    ty, i32, i64 = dtype_to_llvm(dtype), ir.IntType(32), ir.IntType(64)
-    tp = ty.as_pointer()
+    ty, i8, i32, i64 = dtype_to_llvm(dtype), ir.IntType(8), ir.IntType(32), ir.IntType(64)
+    i8p, tp = i8.as_pointer(), ty.as_pointer()
     fn = ir.Function(
         module, ir.FunctionType(i32, [i64, tp, tp, tp, tp, tp, ty]), "__dense_chol_solve"
     )
@@ -37,7 +40,47 @@ def _emit_dyn_chol_solve_fn(module: ir.Module, dtype: np.dtype) -> ir.Function:
     zf, z0, z1 = llvm_const(dtype, 0.0), ir.Constant(i64, 0), ir.Constant(i64, 1)
     sqrt_fn = module.declare_intrinsic("llvm.sqrt", [ty])
     fail_bb = fn.append_basic_block("fl")
+    uplo_p, n32_p, one32_p, info_p = b.alloca(i8), b.alloca(i32), b.alloca(i32), b.alloca(i32)
+    lapack_min_n = int(RuntimeConfig.get("lapack_min_n"))
+    use_lap = b.and_(
+        b.icmp_signed(">=", n_v, ir.Constant(i64, lapack_min_n)),
+        b.icmp_signed("<=", n_v, ir.Constant(i64, (1 << 31) - 1)),
+    )
+    lap_bb, inl_bb = fn.append_basic_block("lap"), fn.append_basic_block("inl")
+    b.cbranch(use_lap, lap_bb, inl_bb)
 
+    b.position_at_end(lap_bb)
+    b.store(ir.Constant(i8, ord("U")), uplo_p)
+    b.store(b.trunc(n_v, i32), n32_p)
+    b.store(ir.Constant(i32, 1), one32_p)
+    memcpy = module.declare_intrinsic("llvm.memcpy", [i8p, i8p, i64])
+    esz = ir.Constant(i64, dtype.itemsize)
+    vol_f = ir.Constant(ir.IntType(1), 0)
+    b.call(memcpy, [b.bitcast(l_p, i8p), b.bitcast(a_p, i8p), b.mul(b.mul(n_v, n_v), esz), vol_f])
+    with emit_counted_loop(b, 0, n_v, 1, "lreg") as rv:
+        dp = b.gep(l_p, [b.add(b.mul(rv, n_v), rv)])
+        b.store(b.fadd(b.load(dp), reg_v), dp)
+    b.call(memcpy, [b.bitcast(x_p, i8p), b.bitcast(rhs_p, i8p), b.mul(n_v, esz), vol_f])
+    b.call(declare_potrf(module, dtype), [uplo_p, n32_p, l_p, n32_p, info_p])
+    rf_ok = fn.append_basic_block("lrf_ok")
+    b.cbranch(b.icmp_signed("==", b.load(info_p), ir.Constant(i32, 0)), rf_ok, fail_bb)
+    b.position_at_end(rf_ok)
+    with emit_counted_loop(b, 0, n_v, 1, "ldok") as dv:
+        dval = b.load(b.gep(l_p, [b.add(b.mul(dv, n_v), dv)]))
+        dok_l = fn.append_basic_block("ld_ok")
+        b.cbranch(
+            b.and_(_sc.emit_is_finite(b, module, dval, dtype), b.fcmp_ordered(">", dval, zf)),
+            dok_l,
+            fail_bb,
+        )
+        b.position_at_end(dok_l)
+    b.call(declare_potrs(module, dtype), [uplo_p, n32_p, one32_p, l_p, n32_p, x_p, n32_p, info_p])
+    rs_ok = fn.append_basic_block("lrs_ok")
+    b.cbranch(b.icmp_signed("==", b.load(info_p), ir.Constant(i32, 0)), rs_ok, fail_bb)
+    b.position_at_end(rs_ok)
+    b.ret(ir.Constant(i32, 0))
+
+    b.position_at_end(inl_bb)
     ic, ib, jc, jb, kc, kb, kd, dkc, dkb, dkd, dok, uc, ub, ud, idn = (
         fn.append_basic_block(s)
         for s in (
@@ -48,7 +91,7 @@ def _emit_dyn_chol_solve_fn(module: ir.Module, dtype: np.dtype) -> ir.Function:
     b.branch(ic)
     b.position_at_end(ic)
     iv = b.phi(i64)
-    iv.add_incoming(z0, fn.basic_blocks[0])
+    iv.add_incoming(z0, inl_bb)
     b.cbranch(b.icmp_signed("<", iv, n_v), ib, idn)
     b.position_at_end(ib)
     irow = b.mul(iv, n_v)

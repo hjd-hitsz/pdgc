@@ -6,12 +6,14 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from ...compiler.ir.tensor_ir import (
+    AffineSlicePayload,
     DimSizePayload,
     ReshapeInnerPayload,
     ScalarOp,
     SliceInnerPayload,
     TensorOp,
 )
+from ...config import RuntimeConfig
 from ...exceptions import PDGCShapeError, PDGCUnsupportedOpError
 from ...typing.dtypes import is_bool_dtype
 from ...typing.shapes import HybridShape, SymDim
@@ -192,6 +194,73 @@ def view_getitem(builder: GraphBuilder, arr: TracedArray, key: Any) -> TracedArr
         return cur
     inner_shape = shape.inner_shape
     inner_size = prod(inner_shape)
+    if (
+        inner_size > int(RuntimeConfig.get("inner_unroll_budget"))
+        and builder.allow_level1_ops
+        and all(k is None or isinstance(k, (int, np.integer, slice)) for k in inner_keys)
+    ):
+        in_strides = [1] * len(inner_shape)
+        for i in range(len(inner_shape) - 2, -1, -1):
+            in_strides[i] = in_strides[i + 1] * inner_shape[i + 1]
+        offset = 0
+        out_inner_list: list[int] = []
+        strides_list: list[int] = []
+        ax = 0
+        for k in inner_keys:
+            if k is None:
+                out_inner_list.append(1)
+                strides_list.append(0)
+            elif isinstance(k, (int, np.integer)):
+                dim = inner_shape[ax]
+                iv = int(k)
+                if iv < 0:
+                    iv += dim
+                if iv < 0 or iv >= dim:
+                    raise IndexError(
+                        f"index {int(k)} is out of bounds for axis "
+                        f"{shape.batch_ndim + ax} with size {dim}"
+                    )
+                offset += iv * in_strides[ax]
+                ax += 1
+            else:
+                dim = inner_shape[ax]
+                start, stop, step = k.indices(dim)
+                length = len(range(start, stop, step))
+                out_inner_list.append(length)
+                if length > 0:
+                    offset += start * in_strides[ax]
+                    strides_list.append(step * in_strides[ax])
+                else:
+                    strides_list.append(0)
+                ax += 1
+        out_inner = tuple(out_inner_list)
+        out_strides = (0,) * len(out_inner) if 0 in out_inner else tuple(strides_list)
+        if 0 in out_inner:
+            offset = 0
+        out_shape = builder.dims.make_hybrid_shape(shape.batch_dims + out_inner)
+        if prod(out_inner) == inner_size and offset == 0:
+            rm_strides = [1] * len(out_inner)
+            for i in range(len(out_inner) - 2, -1, -1):
+                rm_strides[i] = rm_strides[i + 1] * out_inner[i + 1]
+            if all(d == 1 or s == rs for d, s, rs in zip(out_inner, out_strides, rm_strides)):
+                if out_shape == shape:
+                    return cur
+                nid = builder.emit(
+                    TensorOp.RESHAPE_INNER,
+                    (cur.node_id,),
+                    out_shape,
+                    cur.dtype,
+                    ReshapeInnerPayload(),
+                )
+                return builder.wrap(nid)
+        nid = builder.emit(
+            TensorOp.AFFINE_SLICE,
+            (cur.node_id,),
+            out_shape,
+            cur.dtype,
+            AffineSlicePayload(offset=offset, out_inner=out_inner, strides=out_strides),
+        )
+        return builder.wrap(nid)
     grid = (
         np.empty(inner_shape, dtype=np.int64)
         if inner_size == 0

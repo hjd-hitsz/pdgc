@@ -25,7 +25,7 @@ def lower_scan_cluster(
     nodes: list[TensorNode],
     scans_by_id: dict[int, TensorScanRegion],
     buf_of_node: dict[int, str],
-    out_positions: dict[int, list[int]],
+    out_positions: dict[int, list[tuple[int, int]]],
     workspaces: list[WorkspaceBuf],
     stages: list[KernelStage],
     syms: list[SymDim],
@@ -157,10 +157,10 @@ def lower_scan_cluster(
         if nid in out_positions and len(out_positions[nid]) > 1:
             node = nodes[nid]
             src_buf = buf_of_node[nid]
-            for pos in out_positions[nid][1:]:
+            for pos, oid in out_positions[nid][1:]:
                 stages.append(
                     emit_copy_stage(
-                        len(stages), src_buf, None, f"out_{pos}", node.shape, node.dtype
+                        len(stages), src_buf, None, f"out_{pos}", nodes[oid].shape, node.dtype
                     )
                 )
 

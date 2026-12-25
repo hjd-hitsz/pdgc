@@ -126,6 +126,20 @@ class SliceInnerPayload:
 
 
 @dataclass(frozen=True)
+class AffineSlicePayload:
+    offset: int
+    out_inner: tuple[int, ...]
+    strides: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class AffineScatterAddPayload:
+    offset: int
+    target_inner: tuple[int, ...]
+    strides: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class ConcatInnerPayload:
     axis: int
     stack: bool
@@ -150,7 +164,8 @@ class ReducePayload:
 
 @dataclass(frozen=True)
 class MatmulPayload:
-    pass
+    trans_a: bool = False
+    trans_b: bool = False
 
 
 @dataclass(frozen=True)
@@ -235,6 +250,8 @@ OpPayload = (
     | ElementwisePayload
     | BroadcastPayload
     | SliceInnerPayload
+    | AffineSlicePayload
+    | AffineScatterAddPayload
     | ConcatInnerPayload
     | ReshapeInnerPayload
     | BatchPermutePayload
@@ -266,6 +283,8 @@ __all__ = [
     "ElementwisePayload",
     "BroadcastPayload",
     "SliceInnerPayload",
+    "AffineSlicePayload",
+    "AffineScatterAddPayload",
     "ConcatInnerPayload",
     "ReshapeInnerPayload",
     "BatchPermutePayload",

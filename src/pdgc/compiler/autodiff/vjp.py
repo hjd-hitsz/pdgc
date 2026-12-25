@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 from ...exceptions import PDGCUnsupportedOpError
 from ..ir.tensor_ir import (
+    AffineScatterAddPayload,
+    AffineSlicePayload,
     BatchPermutePayload,
     CondOutPayload,
     CustomADOutPayload,
@@ -174,6 +176,32 @@ def run_vjp_sweep(
             x_id = node.args[0]
             if x_id in active:
                 _accumulate(em, cotangents, x_id, emit_slice_inner_vjp(em, node, dy))
+            continue
+
+        if op == TensorOp.AFFINE_SLICE:
+            x_id = node.args[0]
+            if x_id in active:
+                assert isinstance(node.payload, AffineSlicePayload)
+                dx = em.affine_scatter_add(
+                    dy,
+                    node.payload.offset,
+                    em.node(x_id).shape.inner_shape,
+                    node.payload.strides,
+                )
+                _accumulate(em, cotangents, x_id, dx)
+            continue
+
+        if op == TensorOp.AFFINE_SCATTER_ADD:
+            val_id = node.args[0]
+            if val_id in active:
+                assert isinstance(node.payload, AffineScatterAddPayload)
+                dv = em.affine_slice(
+                    dy,
+                    node.payload.offset,
+                    em.node(val_id).shape.inner_shape,
+                    node.payload.strides,
+                )
+                _accumulate(em, cotangents, val_id, dv)
             continue
 
         if op == TensorOp.CONCAT_INNER:

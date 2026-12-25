@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from math import prod
 from typing import Any
 
 import numpy as np
@@ -8,11 +9,14 @@ import numpy as np
 from ...typing.dtypes import is_float_dtype
 from ...typing.shapes import HybridShape
 from ..ir.tensor_ir import (
+    AffineScatterAddPayload,
+    AffineSlicePayload,
     BatchPermutePayload,
     BroadcastPayload,
     CondOutPayload,
     ConstPayload,
     ElementwisePayload,
+    MatmulPayload,
     ReshapeInnerPayload,
     ScalarOp,
     ScanOutPayload,
@@ -174,12 +178,98 @@ def _algebraic_simplify(
                 )
             else:
                 new_id = emit(node.op, remapped, node.shape, node.dtype, node.payload)
-        elif node.op == TensorOp.BATCH_PERMUTE:
-            assert isinstance(node.payload, BatchPermutePayload)
-            if node.payload.perm == tuple(range(len(node.payload.perm))):
-                new_id = remapped[0]
+        elif node.op == TensorOp.AFFINE_SLICE:
+            assert isinstance(node.payload, AffineSlicePayload)
+            src_id = remapped[0]
+            src = new_nodes[src_id]
+            ok_c, val_c = uniform_const(src)
+            if ok_c:
+                new_id = emit(TensorOp.CONST, (), node.shape, node.dtype, ConstPayload(fill=val_c))
             else:
                 new_id = emit(node.op, remapped, node.shape, node.dtype, node.payload)
+        elif node.op == TensorOp.AFFINE_SCATTER_ADD:
+            assert isinstance(node.payload, AffineScatterAddPayload)
+            src_id = remapped[0]
+            src = new_nodes[src_id]
+            ok_c, val_c = uniform_const(src)
+            if (ok_c and val_c == 0) or prod(src.shape.inner_shape) == 0:
+                zero_s: Any = 0.0 if is_float_dtype(node.dtype) else 0
+                new_id = emit(
+                    TensorOp.CONST, (), node.shape, node.dtype, ConstPayload(fill=zero_s)
+                )
+            else:
+                new_id = emit(node.op, remapped, node.shape, node.dtype, node.payload)
+        elif node.op == TensorOp.BATCH_PERMUTE:
+            assert isinstance(node.payload, BatchPermutePayload)
+            src_id = remapped[0]
+            src = new_nodes[src_id]
+            if node.payload.perm == tuple(range(len(node.payload.perm))):
+                new_id = src_id
+            elif (
+                src.op == TensorOp.BATCH_PERMUTE
+                and isinstance(src.payload, BatchPermutePayload)
+                and len(src.payload.perm) == len(node.payload.perm)
+            ):
+                fused_perm = tuple(src.payload.perm[p] for p in node.payload.perm)
+                if fused_perm == tuple(range(len(fused_perm))):
+                    new_id = src.args[0]
+                else:
+                    new_id = emit(
+                        TensorOp.BATCH_PERMUTE,
+                        (src.args[0],),
+                        node.shape,
+                        node.dtype,
+                        BatchPermutePayload(fused_perm),
+                    )
+            else:
+                new_id = emit(node.op, remapped, node.shape, node.dtype, node.payload)
+        elif node.op == TensorOp.MATMUL:
+            assert isinstance(node.payload, MatmulPayload)
+            cur_args = [remapped[0], remapped[1]]
+            cur_flags = [node.payload.trans_a, node.payload.trans_b]
+            for slot in (0, 1):
+                op_node = new_nodes[cur_args[slot]]
+                if op_node.shape.ndim < 2 or len(op_node.shape.inner_shape) != 2:
+                    continue
+                if op_node.op == TensorOp.BATCH_PERMUTE:
+                    assert isinstance(op_node.payload, BatchPermutePayload)
+                    src = new_nodes[op_node.args[0]]
+                    ndim = op_node.shape.ndim
+                    swap_last2 = (*range(ndim - 2), ndim - 1, ndim - 2)
+                    if (
+                        op_node.payload.perm == swap_last2
+                        and src.shape.batch_dims == op_node.shape.batch_dims
+                        and len(src.shape.inner_shape) == 2
+                    ):
+                        cur_args[slot] = src.id
+                        cur_flags[slot] = not cur_flags[slot]
+                elif op_node.op == TensorOp.SLICE_INNER:
+                    assert isinstance(op_node.payload, SliceInnerPayload)
+                    src = new_nodes[op_node.args[0]]
+                    if (
+                        src.shape.batch_dims == op_node.shape.batch_dims
+                        and len(src.shape.inner_shape) == 2
+                    ):
+                        rows, cols = src.shape.inner_shape
+                        imap = op_node.payload.index_map
+                        if (
+                            op_node.payload.out_inner == (cols, rows)
+                            and len(imap) == rows * cols
+                            and all(
+                                imap[j * rows + i] == i * cols + j
+                                for j in range(cols)
+                                for i in range(rows)
+                            )
+                        ):
+                            cur_args[slot] = src.id
+                            cur_flags[slot] = not cur_flags[slot]
+            new_id = emit(
+                TensorOp.MATMUL,
+                (cur_args[0], cur_args[1]),
+                node.shape,
+                node.dtype,
+                MatmulPayload(trans_a=cur_flags[0], trans_b=cur_flags[1]),
+            )
         elif node.op == TensorOp.ELEMENTWISE:
             assert isinstance(node.payload, ElementwisePayload)
             sop = node.payload.scalar_op

@@ -5,11 +5,14 @@ from typing import Any
 import llvmlite.ir as ir
 import numpy as np
 
+from ....config import RuntimeConfig
 from ....exceptions import PDGCCompileError
 from ....typing.pytree import FlatLayout
 from ....typing.shapes import SymDim
 from ...ir.kernel_ir import KernelIR
 from ..abi import KernelStatus, WorkspacePlan
+from ._blas_symbols import declare_potrf, declare_potrs
+from ._ir_kit import emit_counted_loop
 from ._linalg_emit import emit_cholesky_inline, emit_trsm_inline
 from ._solver_common import (
     align64_int,
@@ -215,6 +218,16 @@ def emit_lm_dense_module(
     att_a, acc_f = b.alloca(i32), b.alloca(ir.IntType(1))
     gn_in, gn_out = b.alloca(i8p, size=max(1 + n_extra, 1)), b.alloca(i8p, size=3)
     r_in, r_out = b.alloca(i8p, size=max(1 + n_extra, 1)), b.alloca(i8p, size=1)
+    lapack_min_n = int(RuntimeConfig.get("lapack_min_n"))
+    use_lapack = n >= lapack_min_n and n <= (1 << 31) - 1
+    uplo_a = b.alloca(ir.IntType(8)) if use_lapack else None
+    n32_a = b.alloca(i32) if use_lapack else None
+    one32_a = b.alloca(i32) if use_lapack else None
+    info_a = b.alloca(i32) if use_lapack else None
+    if use_lapack and uplo_a is not None and n32_a is not None and one32_a is not None:
+        b.store(ir.Constant(ir.IntType(8), ord("U")), uplo_a)
+        b.store(ir.Constant(i32, n), n32_a)
+        b.store(ir.Constant(i32, 1), one32_a)
 
     cur: Any = ir.Constant(i64, 0)
     ptrs: list[Any] = []
@@ -291,14 +304,64 @@ def emit_lm_dense_module(
     av = b.load(att_a)
     b.cbranch(b.icmp_signed("<", av, max_inner), ib, idn)
     b.position_at_end(ib)
-    emit_vec_copy(b, h_ptr, hr_ptr, c_nn, "cph")
     mu_v = b.load(mu_a)
-    for di in range(n):
-        dp = b.gep(hr_ptr, [ir.Constant(i64, di * n + di)])
-        b.store(b.fadd(b.load(dp), mu_v), dp)
-    emit_cholesky_inline(b, module, hr_ptr, l_ptr, n, dtype, cfl, "dch")
-    emit_trsm_inline(b, l_ptr, ng_ptr, yw_ptr, n, 1, dtype, True, False, "dtf")
-    emit_trsm_inline(b, l_ptr, yw_ptr, dx_ptr, n, 1, dtype, True, True, "dtb")
+    if (
+        use_lapack
+        and uplo_a is not None
+        and n32_a is not None
+        and one32_a is not None
+        and info_a is not None
+    ):
+        memcpy = module.declare_intrinsic("llvm.memcpy", [i8p, i8p, i64])
+        b.call(
+            memcpy,
+            [
+                b.bitcast(l_ptr, i8p),
+                b.bitcast(h_ptr, i8p),
+                ir.Constant(i64, n * n * dtype.itemsize),
+                ir.Constant(ir.IntType(1), 0),
+            ],
+        )
+        with emit_counted_loop(b, 0, n, 1, "dmu") as dv:
+            dp = b.gep(l_ptr, [b.add(b.mul(dv, c_n), dv)])
+            b.store(b.fadd(b.load(dp), mu_v), dp)
+        b.call(
+            memcpy,
+            [
+                b.bitcast(dx_ptr, i8p),
+                b.bitcast(ng_ptr, i8p),
+                ir.Constant(i64, n * dtype.itemsize),
+                ir.Constant(ir.IntType(1), 0),
+            ],
+        )
+        b.call(declare_potrf(module, dtype), [uplo_a, n32_a, l_ptr, n32_a, info_a])
+        rf_ok = fn.append_basic_block("lrf_ok")
+        b.cbranch(b.icmp_signed("==", b.load(info_a), ir.Constant(i32, 0)), rf_ok, cfl)
+        b.position_at_end(rf_ok)
+        with emit_counted_loop(b, 0, n, 1, "ldok") as dv:
+            dval = b.load(b.gep(l_ptr, [b.add(b.mul(dv, c_n), dv)]))
+            dok_l = fn.append_basic_block("ld_ok")
+            b.cbranch(
+                b.and_(emit_is_finite(b, module, dval, dtype), b.fcmp_ordered(">", dval, z_f)),
+                dok_l,
+                cfl,
+            )
+            b.position_at_end(dok_l)
+        b.call(
+            declare_potrs(module, dtype),
+            [uplo_a, n32_a, one32_a, l_ptr, n32_a, dx_ptr, n32_a, info_a],
+        )
+        rs_ok = fn.append_basic_block("lrs_ok")
+        b.cbranch(b.icmp_signed("==", b.load(info_a), ir.Constant(i32, 0)), rs_ok, cfl)
+        b.position_at_end(rs_ok)
+    else:
+        emit_vec_copy(b, h_ptr, hr_ptr, c_nn, "cph")
+        for di in range(n):
+            dp = b.gep(hr_ptr, [ir.Constant(i64, di * n + di)])
+            b.store(b.fadd(b.load(dp), mu_v), dp)
+        emit_cholesky_inline(b, module, hr_ptr, l_ptr, n, dtype, cfl, "dch")
+        emit_trsm_inline(b, l_ptr, ng_ptr, yw_ptr, n, 1, dtype, True, False, "dtf")
+        emit_trsm_inline(b, l_ptr, yw_ptr, dx_ptr, n, 1, dtype, True, True, "dtb")
     b.branch(cok)
     b.position_at_end(cfl)
     b.branch(rej_bb)

@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 from ...exceptions import PDGCUnsupportedOpError
 from ..ir.tensor_ir import (
+    AffineScatterAddPayload,
+    AffineSlicePayload,
     BatchPermutePayload,
     ConcatInnerPayload,
     CondOutPayload,
@@ -175,6 +177,24 @@ def run_jvp_sweep(
                 assert isinstance(node.payload, SliceInnerPayload)
                 tangents[node_id] = em.slice_inner(
                     tx, node.payload.index_map, node.payload.out_inner
+                )
+            continue
+
+        if op == TensorOp.AFFINE_SLICE:
+            tx = tangents.get(node.args[0])
+            if tx is not None:
+                assert isinstance(node.payload, AffineSlicePayload)
+                tangents[node_id] = em.affine_slice(
+                    tx, node.payload.offset, node.payload.out_inner, node.payload.strides
+                )
+            continue
+
+        if op == TensorOp.AFFINE_SCATTER_ADD:
+            tv = tangents.get(node.args[0])
+            if tv is not None:
+                assert isinstance(node.payload, AffineScatterAddPayload)
+                tangents[node_id] = em.affine_scatter_add(
+                    tv, node.payload.offset, node.payload.target_inner, node.payload.strides
                 )
             continue
 

@@ -4,7 +4,7 @@ import numpy as np
 
 from ...exceptions import PDGCShapeError
 from ...typing.shapes import HybridShape, broadcast_hybrid_shapes
-from ..ir.tensor_ir import ScalarOp, TensorNode, TrsmPayload
+from ..ir.tensor_ir import MatmulPayload, ScalarOp, TensorNode, TrsmPayload
 from ._graph_ops import GraphEmitter
 from ._shape_ops import reduce_to_shape, transpose_last2
 
@@ -13,6 +13,8 @@ def _classify_matmul(
     a_shape: HybridShape,
     b_shape: HybridShape,
     y_shape: HybridShape,
+    trans_a: bool = False,
+    trans_b: bool = False,
 ) -> tuple[str, int]:
     a_dims = a_shape.dims
     b_dims = b_shape.dims
@@ -25,41 +27,55 @@ def _classify_matmul(
         and isinstance(a_dims[-1], int)
         and isinstance(b_dims[-2], int)
         and isinstance(b_dims[-1], int)
-        and a_dims[-1] == b_dims[-2]
-        and y_dims[-2] == a_dims[-2]
-        and y_dims[-1] == b_dims[-1]
-        and broadcast_hybrid_shapes(HybridShape(a_dims[:-2]), HybridShape(b_dims[:-2])).dims
-        == y_dims[:-2]
     ):
-        return "mm", len(y_dims) - 2
+        a_m, a_k = (a_dims[-1], a_dims[-2]) if trans_a else (a_dims[-2], a_dims[-1])
+        b_k, b_n = (b_dims[-1], b_dims[-2]) if trans_b else (b_dims[-2], b_dims[-1])
+        if (
+            a_k == b_k
+            and y_dims[-2] == a_m
+            and y_dims[-1] == b_n
+            and broadcast_hybrid_shapes(HybridShape(a_dims[:-2]), HybridShape(b_dims[:-2])).dims
+            == y_dims[:-2]
+        ):
+            return "mm", len(y_dims) - 2
     if (
-        len(a_dims) >= 2
+        not trans_b
+        and len(a_dims) >= 2
         and len(b_dims) >= 1
         and len(y_dims) >= 1
         and isinstance(a_dims[-2], int)
         and isinstance(a_dims[-1], int)
         and isinstance(b_dims[-1], int)
-        and a_dims[-1] == b_dims[-1]
-        and y_dims[-1] == a_dims[-2]
-        and broadcast_hybrid_shapes(HybridShape(a_dims[:-2]), HybridShape(b_dims[:-1])).dims
-        == y_dims[:-1]
     ):
-        return "mv", len(y_dims) - 1
+        a_m, a_k = (a_dims[-1], a_dims[-2]) if trans_a else (a_dims[-2], a_dims[-1])
+        if (
+            a_k == b_dims[-1]
+            and y_dims[-1] == a_m
+            and broadcast_hybrid_shapes(HybridShape(a_dims[:-2]), HybridShape(b_dims[:-1])).dims
+            == y_dims[:-1]
+        ):
+            return "mv", len(y_dims) - 1
     if (
-        len(a_dims) >= 1
+        not trans_a
+        and len(a_dims) >= 1
         and len(b_dims) >= 2
         and len(y_dims) >= 1
         and isinstance(a_dims[-1], int)
         and isinstance(b_dims[-2], int)
         and isinstance(b_dims[-1], int)
-        and a_dims[-1] == b_dims[-2]
-        and y_dims[-1] == b_dims[-1]
-        and broadcast_hybrid_shapes(HybridShape(a_dims[:-1]), HybridShape(b_dims[:-2])).dims
-        == y_dims[:-1]
     ):
-        return "vm", len(y_dims) - 1
+        b_k, b_n = (b_dims[-1], b_dims[-2]) if trans_b else (b_dims[-2], b_dims[-1])
+        if (
+            a_dims[-1] == b_k
+            and y_dims[-1] == b_n
+            and broadcast_hybrid_shapes(HybridShape(a_dims[:-1]), HybridShape(b_dims[:-2])).dims
+            == y_dims[:-1]
+        ):
+            return "vm", len(y_dims) - 1
     if (
-        len(a_dims) >= 1
+        not trans_a
+        and not trans_b
+        and len(a_dims) >= 1
         and len(b_dims) >= 1
         and isinstance(a_dims[-1], int)
         and isinstance(b_dims[-1], int)
@@ -89,59 +105,104 @@ def emit_matmul_vjp(
     dy: int,
     active: set[int],
 ) -> tuple[int | None, int | None]:
+    payload = node.payload
+    assert isinstance(payload, MatmulPayload)
+    trans_a, trans_b = payload.trans_a, payload.trans_b
     a_id, b_id = node.args
     a_node = em.node(a_id)
     b_node = em.node(b_id)
-    kind, bc_len = _classify_matmul(a_node.shape, b_node.shape, node.shape)
+    kind, bc_len = _classify_matmul(a_node.shape, b_node.shape, node.shape, trans_a, trans_b)
     bc = node.shape.dims[:bc_len]
 
     da: int | None = None
     db: int | None = None
 
     if kind == "mm":
-        m = a_node.shape.inner_shape[-2]
-        k = a_node.shape.inner_shape[-1]
-        n = b_node.shape.inner_shape[-1]
+        if trans_a:
+            k, m = a_node.shape.inner_shape[-2], a_node.shape.inner_shape[-1]
+        else:
+            m, k = a_node.shape.inner_shape[-2], a_node.shape.inner_shape[-1]
+        n = b_node.shape.inner_shape[-2] if trans_b else b_node.shape.inner_shape[-1]
         if a_id in active:
-            raw_da = em.matmul(dy, transpose_last2(em, b_id), HybridShape((*bc, m, k)))
+            if trans_a:
+                raw_da = em.matmul(
+                    b_id, dy, HybridShape((*bc, k, m)), trans_a=trans_b, trans_b=True
+                )
+            else:
+                raw_da = em.matmul(
+                    dy, b_id, HybridShape((*bc, m, k)), trans_a=False, trans_b=not trans_b
+                )
             da = reduce_to_shape(em, raw_da, a_node.shape)
         if b_id in active:
-            raw_db = em.matmul(transpose_last2(em, a_id), dy, HybridShape((*bc, k, n)))
+            if trans_b:
+                raw_db = em.matmul(
+                    dy, a_id, HybridShape((*bc, n, k)), trans_a=True, trans_b=trans_a
+                )
+            else:
+                raw_db = em.matmul(
+                    a_id, dy, HybridShape((*bc, k, n)), trans_a=not trans_a, trans_b=False
+                )
             db = reduce_to_shape(em, raw_db, b_node.shape)
         return (da, db)
 
     if kind == "mv":
-        m = a_node.shape.inner_shape[-2]
-        k = a_node.shape.inner_shape[-1]
+        if trans_a:
+            k, m = a_node.shape.inner_shape[-2], a_node.shape.inner_shape[-1]
+        else:
+            m, k = a_node.shape.inner_shape[-2], a_node.shape.inner_shape[-1]
         dy_col = em.reshape_inner(dy, HybridShape((*bc, m, 1)))
         if a_id in active:
-            outer_shape = HybridShape((*bc, m, k))
-            b_row = em.reshape_inner(b_id, HybridShape((*b_node.shape.dims[:-1], 1, k)))
-            raw_da = em.elem(
-                ScalarOp.MUL, (em.broadcast(dy_col, outer_shape), em.broadcast(b_row, outer_shape))
-            )
+            if trans_a:
+                outer_shape = HybridShape((*bc, k, m))
+                b_col = em.reshape_inner(b_id, HybridShape((*b_node.shape.dims[:-1], k, 1)))
+                dy_row = em.reshape_inner(dy, HybridShape((*bc, 1, m)))
+                raw_da = em.elem(
+                    ScalarOp.MUL,
+                    (em.broadcast(b_col, outer_shape), em.broadcast(dy_row, outer_shape)),
+                )
+            else:
+                outer_shape = HybridShape((*bc, m, k))
+                b_row = em.reshape_inner(b_id, HybridShape((*b_node.shape.dims[:-1], 1, k)))
+                raw_da = em.elem(
+                    ScalarOp.MUL,
+                    (em.broadcast(dy_col, outer_shape), em.broadcast(b_row, outer_shape)),
+                )
             da = reduce_to_shape(em, raw_da, a_node.shape)
         if b_id in active:
-            raw_db_col = em.matmul(transpose_last2(em, a_id), dy_col, HybridShape((*bc, k, 1)))
+            raw_db_col = em.matmul(
+                a_id, dy_col, HybridShape((*bc, k, 1)), trans_a=not trans_a, trans_b=False
+            )
             raw_db = em.reshape_inner(raw_db_col, HybridShape((*bc, k)))
             db = reduce_to_shape(em, raw_db, b_node.shape)
         return (da, db)
 
     if kind == "vm":
         k = a_node.shape.inner_shape[-1]
-        n = b_node.shape.inner_shape[-1]
+        n = b_node.shape.inner_shape[-2] if trans_b else b_node.shape.inner_shape[-1]
         if a_id in active:
             dy_col = em.reshape_inner(dy, HybridShape((*bc, n, 1)))
-            raw_da_col = em.matmul(b_id, dy_col, HybridShape((*bc, k, 1)))
+            raw_da_col = em.matmul(
+                b_id, dy_col, HybridShape((*bc, k, 1)), trans_a=trans_b, trans_b=False
+            )
             raw_da = em.reshape_inner(raw_da_col, HybridShape((*bc, k)))
             da = reduce_to_shape(em, raw_da, a_node.shape)
         if b_id in active:
-            outer_shape = HybridShape((*bc, k, n))
-            a_col = em.reshape_inner(a_id, HybridShape((*a_node.shape.dims[:-1], k, 1)))
-            dy_row = em.reshape_inner(dy, HybridShape((*bc, 1, n)))
-            raw_db = em.elem(
-                ScalarOp.MUL, (em.broadcast(a_col, outer_shape), em.broadcast(dy_row, outer_shape))
-            )
+            if trans_b:
+                outer_shape = HybridShape((*bc, n, k))
+                dy_col = em.reshape_inner(dy, HybridShape((*bc, n, 1)))
+                a_row = em.reshape_inner(a_id, HybridShape((*a_node.shape.dims[:-1], 1, k)))
+                raw_db = em.elem(
+                    ScalarOp.MUL,
+                    (em.broadcast(dy_col, outer_shape), em.broadcast(a_row, outer_shape)),
+                )
+            else:
+                outer_shape = HybridShape((*bc, k, n))
+                a_col = em.reshape_inner(a_id, HybridShape((*a_node.shape.dims[:-1], k, 1)))
+                dy_row = em.reshape_inner(dy, HybridShape((*bc, 1, n)))
+                raw_db = em.elem(
+                    ScalarOp.MUL,
+                    (em.broadcast(a_col, outer_shape), em.broadcast(dy_row, outer_shape)),
+                )
             db = reduce_to_shape(em, raw_db, b_node.shape)
         return (da, db)
 

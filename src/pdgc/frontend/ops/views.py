@@ -13,6 +13,7 @@ from ...compiler.ir.tensor_ir import (
     SliceInnerPayload,
     TensorOp,
 )
+from ...config import RuntimeConfig
 from ...exceptions import (
     PDGCShapeError,
     PDGCTypeError,
@@ -189,15 +190,8 @@ def view_transpose(
         inner_perm = tuple(p - batch_ndim for p in perm[batch_ndim:])
         inner_shape = shape.inner_shape
         inner_size = prod(inner_shape)
-        grid = (
-            np.empty(inner_shape, dtype=np.int64)
-            if inner_size == 0
-            else np.arange(inner_size, dtype=np.int64).reshape(inner_shape)
-        )
-        transposed = grid.transpose(inner_perm)
-        out_inner = tuple(int(s) for s in transposed.shape)
-        index_map = tuple(int(i) for i in transposed.reshape(-1))
-        if index_map == tuple(range(inner_size)):
+        non_one_inner = [p for p in inner_perm if inner_shape[p] != 1]
+        if inner_size == 0 or non_one_inner == sorted(non_one_inner):
             nid = builder.emit(
                 TensorOp.RESHAPE_INNER,
                 (arr.node_id,),
@@ -206,6 +200,19 @@ def view_transpose(
                 ReshapeInnerPayload(),
             )
             return builder.wrap(nid)
+        if inner_size > int(RuntimeConfig.get("inner_unroll_budget")) and builder.allow_level1_ops:
+            nid = builder.emit(
+                TensorOp.BATCH_PERMUTE,
+                (arr.node_id,),
+                out_shape,
+                arr.dtype,
+                BatchPermutePayload(perm=perm),
+            )
+            return builder.wrap(nid)
+        grid = np.arange(inner_size, dtype=np.int64).reshape(inner_shape)
+        transposed = grid.transpose(inner_perm)
+        out_inner = tuple(int(s) for s in transposed.shape)
+        index_map = tuple(int(i) for i in transposed.reshape(-1))
         nid = builder.emit(
             TensorOp.SLICE_INNER,
             (arr.node_id,),

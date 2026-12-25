@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from math import prod
 
 import numpy as np
 from scipy.linalg import solve_triangular
 
 from pdgc.compiler.ir.tensor_ir import (
+    AffineScatterAddPayload,
+    AffineSlicePayload,
     BatchPermutePayload,
     ConcatInnerPayload,
     CondOutPayload,
@@ -15,6 +18,7 @@ from pdgc.compiler.ir.tensor_ir import (
     ElementwisePayload,
     EnvArgPayload,
     GatherWindowPayload,
+    MatmulPayload,
     OpaqueCallPayload,
     ReducePayload,
     ScalarOp,
@@ -271,6 +275,48 @@ def eval_tensor_graph(
             else:
                 idx_arr = np.asarray(payload.index_map, dtype=np.int64)
                 vals.append(np.asarray(flat_in[..., idx_arr].reshape(out_shape), dtype=dtype))
+        elif op == TensorOp.AFFINE_SLICE:
+            payload = node.payload
+            assert isinstance(payload, AffineSlicePayload)
+            src = vals[node.args[0]]
+            batch_shape = out_shape[: node.shape.batch_ndim]
+            if prod(payload.out_inner) == 0:
+                vals.append(np.empty(out_shape, dtype=dtype))
+            else:
+                idx_grid = np.full(payload.out_inner, payload.offset, dtype=np.int64)
+                for ax, (dim_len, st) in enumerate(zip(payload.out_inner, payload.strides)):
+                    if st != 0:
+                        sh = [1] * len(payload.out_inner)
+                        sh[ax] = dim_len
+                        idx_grid = (
+                            idx_grid + np.arange(dim_len, dtype=np.int64).reshape(sh) * st
+                        )
+                flat_in = src.reshape((*batch_shape, -1))
+                vals.append(
+                    np.asarray(flat_in[..., idx_grid.reshape(-1)].reshape(out_shape), dtype=dtype)
+                )
+        elif op == TensorOp.AFFINE_SCATTER_ADD:
+            payload = node.payload
+            assert isinstance(payload, AffineScatterAddPayload)
+            src = vals[node.args[0]]
+            batch_shape = out_shape[: node.shape.batch_ndim]
+            target_size = node.shape.inner_size
+            out_flat = np.zeros((*batch_shape, target_size), dtype=dtype)
+            val_inner = graph.nodes[node.args[0]].shape.inner_shape
+            if prod(val_inner) > 0 and prod(batch_shape) > 0:
+                idx_grid = np.full(val_inner, payload.offset, dtype=np.int64)
+                for ax, (dim_len, st) in enumerate(zip(val_inner, payload.strides)):
+                    if st != 0:
+                        sh = [1] * len(val_inner)
+                        sh[ax] = dim_len
+                        idx_grid = (
+                            idx_grid + np.arange(dim_len, dtype=np.int64).reshape(sh) * st
+                        )
+                flat_idx = idx_grid.reshape(-1)
+                val_flat = src.reshape((*batch_shape, prod(val_inner)))
+                for bi in np.ndindex(batch_shape):
+                    np.add.at(out_flat[bi], flat_idx, val_flat[bi])
+            vals.append(out_flat.reshape(out_shape))
         elif op == TensorOp.CONCAT_INNER:
             payload = node.payload
             assert isinstance(payload, ConcatInnerPayload)
@@ -312,7 +358,11 @@ def eval_tensor_graph(
                 lse = np.squeeze(lse, axis=payload.axes)
             vals.append(np.asarray(lse, dtype=dtype))
         elif op == TensorOp.MATMUL:
-            vals.append(_eval_matmul(vals[node.args[0]], vals[node.args[1]], out_shape, dtype))
+            payload = node.payload
+            assert isinstance(payload, MatmulPayload)
+            a_v = np.swapaxes(vals[node.args[0]], -1, -2) if payload.trans_a else vals[node.args[0]]
+            b_v = np.swapaxes(vals[node.args[1]], -1, -2) if payload.trans_b else vals[node.args[1]]
+            vals.append(_eval_matmul(a_v, b_v, out_shape, dtype))
         elif op == TensorOp.CHOLESKY:
             vals.append(np.asarray(np.linalg.cholesky(vals[node.args[0]]), dtype=dtype))
         elif op == TensorOp.TRSM:

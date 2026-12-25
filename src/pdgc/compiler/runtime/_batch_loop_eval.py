@@ -16,6 +16,7 @@ from ..ir.kernel_ir import (
     ScalarLoad,
     ScatterAdd,
     ScatterAddWindow,
+    StridedLoad,
 )
 from ..ir.tensor_ir import CustomOp
 from ._scalar_eval import eval_scalar_graph, reduce_identity
@@ -26,11 +27,12 @@ def validate_dim_map(
     buf: np.ndarray,
     dim_map: tuple[int | None, ...],
     inner_shape: tuple[int, ...],
-    loop_dims: tuple[SymDim, ...],
+    loop_dims: tuple[SymDim | int, ...],
     dim_values: dict[SymDim, int],
 ) -> np.ndarray:
     batch_shape: list[int] = []
-    for mapped in dim_map:
+    last_sym_ax = -1
+    for ax, mapped in enumerate(dim_map):
         if mapped is None:
             batch_shape.append(1)
         else:
@@ -38,33 +40,40 @@ def validate_dim_map(
                 raise PDGCShapeError(
                     f"dim_map entry {mapped} out of range for {len(loop_dims)} loop_dims"
                 )
-            batch_shape.append(dim_values[loop_dims[mapped]])
+            d = loop_dims[mapped]
+            if isinstance(d, SymDim):
+                batch_shape.append(dim_values[d])
+                last_sym_ax = ax
+            else:
+                batch_shape.append(int(d))
     expected_batch = tuple(batch_shape)
     expected_shape = expected_batch + inner_shape
     if buf.shape == expected_shape:
         return buf
-    if buf.shape == expected_batch and prod(inner_shape) == 1:
-        return buf.reshape(expected_shape)
-    expected_ndim = len(dim_map) + len(inner_shape)
-    if buf.ndim != expected_ndim:
-        raise PDGCShapeError(f"Buffer {buf_name!r} ndim mismatch: {buf.ndim} vs {expected_ndim}")
-    if buf.shape[len(dim_map) :] != inner_shape:
+    sym_prefix = last_sym_ax + 1
+    if buf.ndim < sym_prefix:
         raise PDGCShapeError(
-            f"Buffer {buf_name!r} inner mismatch: {buf.shape[len(dim_map) :]} vs {inner_shape}"
+            f"Buffer {buf_name!r} ndim mismatch: {buf.ndim} < {sym_prefix}"
         )
-    for ax, mapped in enumerate(dim_map):
+    for ax in range(sym_prefix):
+        mapped = dim_map[ax]
         if mapped is None:
             if buf.shape[ax] != 1:
                 raise PDGCShapeError(
                     f"Buffer {buf_name!r} axis {ax} must have length 1, got {buf.shape[ax]}"
                 )
         else:
-            exp = dim_values[loop_dims[mapped]]
+            exp = expected_batch[ax]
             if buf.shape[ax] != exp:
                 raise PDGCShapeError(
                     f"Buffer {buf_name!r} axis {ax} length mismatch: {buf.shape[ax]} vs {exp}"
                 )
-    return buf
+    if prod(buf.shape[sym_prefix:]) != prod(expected_shape[sym_prefix:]):
+        raise PDGCShapeError(
+            f"Buffer {buf_name!r} inner mismatch: {buf.shape[sym_prefix:]} vs "
+            f"{expected_shape[sym_prefix:]}"
+        )
+    return buf.reshape(expected_shape)
 
 
 def exec_batch_loop(
@@ -74,13 +83,14 @@ def exec_batch_loop(
     custom_ops: dict[str, CustomOp],
 ) -> None:
     ldims = stage.loop_dims
-    loop_shape = tuple(dim_values[d] for d in ldims)
+    loop_shape = tuple(dim_values[d] if isinstance(d, SymDim) else int(d) for d in ldims)
     load_views: list[np.ndarray] = []
     store_views: list[np.ndarray] = []
     red_views: list[np.ndarray] = []
     scatter_idx_views: list[np.ndarray] = []
     sp_idx_views: list[tuple[np.ndarray, np.ndarray]] = []
     csc_map_views: list[np.ndarray] = []
+    strided_store_views: list[np.ndarray] = []
 
     for ld in stage.loads:
         if isinstance(ld, DirectLoad):
@@ -99,7 +109,7 @@ def exec_batch_loop(
                 raise PDGCTypeError(f"ScalarLoad {ld.buf_name!r} dtype mismatch")
             if buf.shape == ld.inner_shape:
                 view = buf
-            elif buf.size == 1 and prod(ld.inner_shape) == 1:
+            elif buf.size == prod(ld.inner_shape):
                 view = buf.reshape(ld.inner_shape)
             else:
                 raise PDGCShapeError(f"ScalarLoad {ld.buf_name!r} shape mismatch")
@@ -110,7 +120,10 @@ def exec_batch_loop(
             tbl, idx_buf = buffers[ld.table_name], buffers[ld.idx_buf_name]
             if tbl.dtype != ld.dtype or not is_int_dtype(idx_buf.dtype):
                 raise PDGCTypeError(f"GatherLoad dtype mismatch on {ld.table_name!r}")
-            if tbl.ndim < 1 or tbl.shape[1:] != ld.table_inner_shape:
+            if tbl.ndim < 1 or (
+                tbl.shape[1:] != ld.table_inner_shape
+                and prod(tbl.shape[1:]) != prod(ld.table_inner_shape)
+            ):
                 raise PDGCShapeError(f"GatherLoad table shape mismatch on {ld.table_name!r}")
             view = validate_dim_map(
                 ld.idx_buf_name, idx_buf, ld.idx_dim_map, ld.idx_inner_shape, ldims, dim_values
@@ -122,7 +135,14 @@ def exec_batch_loop(
             tbl, base_buf = buffers[ld.table_name], buffers[ld.base_buf_name]
             if tbl.dtype != ld.dtype or not is_int_dtype(base_buf.dtype):
                 raise PDGCTypeError(f"GatherWindowLoad dtype mismatch on {ld.table_name!r}")
-            if tbl.ndim < 1 or tbl.shape[1:] != ld.table_inner_shape or ld.width < 0:
+            if (
+                tbl.ndim < 1
+                or (
+                    tbl.shape[1:] != ld.table_inner_shape
+                    and prod(tbl.shape[1:]) != prod(ld.table_inner_shape)
+                )
+                or ld.width < 0
+            ):
                 raise PDGCShapeError(f"GatherWindowLoad table mismatch on {ld.table_name!r}")
             view = validate_dim_map(
                 ld.base_buf_name, base_buf, ld.base_dim_map, (), ldims, dim_values
@@ -130,6 +150,13 @@ def exec_batch_loop(
             if len(ld.node_ids) != ld.width * prod(ld.table_inner_shape):
                 raise PDGCShapeError(f"GatherWindowLoad {ld.table_name!r} node_ids mismatch")
             load_views.append(view)
+        elif isinstance(ld, StridedLoad):
+            buf = buffers[ld.buf_name]
+            if buf.dtype != ld.dtype:
+                raise PDGCTypeError(f"StridedLoad {ld.buf_name!r} dtype mismatch")
+            if len(ld.node_ids) != prod(ld.inner_shape):
+                raise PDGCShapeError(f"StridedLoad {ld.buf_name!r} node_ids length mismatch")
+            load_views.append(buf.reshape(-1))
 
     for st in stage.stores:
         buf = buffers[st.buf_name]
@@ -156,7 +183,10 @@ def exec_batch_loop(
         buf = buffers[sc.buf_name]
         if buf.dtype != sc.dtype:
             raise PDGCTypeError(f"Scatter {sc.buf_name!r} dtype mismatch")
-        if buf.ndim < 1 or buf.shape[1:] != sc.table_inner_shape:
+        if buf.ndim < 1 or (
+            buf.shape[1:] != sc.table_inner_shape
+            and prod(buf.shape[1:]) != prod(sc.table_inner_shape)
+        ):
             raise PDGCShapeError(f"Scatter {sc.buf_name!r} inner shape mismatch")
         if isinstance(sc, ScatterAdd):
             idx_buf = buffers[sc.idx_buf_name]
@@ -206,6 +236,14 @@ def exec_batch_loop(
             raise PDGCShapeError(f"CSCSparseAccum {csc.buf_name!r} node_ids length mismatch")
         csc_map_views.append(mv)
 
+    for ss in stage.strided_stores:
+        buf = buffers[ss.buf_name]
+        if buf.dtype != ss.dtype:
+            raise PDGCTypeError(f"StridedStore {ss.buf_name!r} dtype mismatch")
+        if len(ss.node_ids) != prod(ss.inner_shape):
+            raise PDGCShapeError(f"StridedStore {ss.buf_name!r} node_ids length mismatch")
+        strided_store_views.append(buf.reshape(-1))
+
     for loop_idx in np.ndindex(loop_shape):
         init_vals: dict[int, np.ndarray] = {}
         for ld, view in zip(stage.loads, load_views):
@@ -217,14 +255,17 @@ def exec_batch_loop(
                 for nid, inner_idx in zip(ld.node_ids, np.ndindex(ld.inner_shape)):
                     init_vals[nid] = np.array(view[inner_idx], dtype=ld.dtype)
             elif isinstance(ld, GatherLoad):
-                tbl = buffers[ld.table_name]
+                tbl: np.ndarray = buffers[ld.table_name]
+                tbl_rows = int(tbl.shape[0])
+                if tbl.shape[1:] != ld.table_inner_shape:
+                    tbl = tbl.reshape((tbl_rows, *ld.table_inner_shape))
                 coord = tuple(0 if m is None else loop_idx[m] for m in ld.idx_dim_map)
                 cursor = 0
                 for idx_inner in np.ndindex(ld.idx_inner_shape):
                     row = int(view[coord + idx_inner])
-                    if row < 0 or row >= tbl.shape[0]:
+                    if row < 0 or row >= tbl_rows:
                         raise PDGCBoundsError(
-                            f"GatherLoad index {row} out of bounds for dim {tbl.shape[0]}"
+                            f"GatherLoad index {row} out of bounds for dim {tbl_rows}"
                         )
                     for tbl_inner in np.ndindex(ld.table_inner_shape):
                         init_vals[ld.node_ids[cursor]] = np.array(
@@ -233,19 +274,39 @@ def exec_batch_loop(
                         cursor += 1
             elif isinstance(ld, GatherWindowLoad):
                 tbl = buffers[ld.table_name]
+                tbl_rows = int(tbl.shape[0])
+                if tbl.shape[1:] != ld.table_inner_shape:
+                    tbl = tbl.reshape((tbl_rows, *ld.table_inner_shape))
                 coord = tuple(0 if m is None else loop_idx[m] for m in ld.base_dim_map)
                 base_row, cursor = int(view[coord]), 0
                 for w in range(ld.width):
                     row = base_row + ld.offset + w
-                    if row < 0 or row >= tbl.shape[0]:
+                    if row < 0 or row >= tbl_rows:
                         raise PDGCBoundsError(
-                            f"GatherWindowLoad index {row} out of bounds for dim {tbl.shape[0]}"
+                            f"GatherWindowLoad index {row} out of bounds for dim {tbl_rows}"
                         )
                     for tbl_inner in np.ndindex(ld.table_inner_shape):
                         init_vals[ld.node_ids[cursor]] = np.array(
                             tbl[(row,) + tbl_inner], dtype=ld.dtype
                         )
                         cursor += 1
+            elif isinstance(ld, StridedLoad):
+                b_off = 0
+                for mapped in ld.dim_map:
+                    if mapped is None:
+                        continue
+                    b_off = b_off * loop_shape[mapped] + loop_idx[mapped]
+                base = b_off * ld.batch_inner_stride + ld.base_offset
+                for ax, st in ld.axis_strides:
+                    base += loop_idx[ax] * st
+                for nid, coord in zip(ld.node_ids, np.ndindex(ld.inner_shape)):
+                    pos = base + sum(c * s for c, s in zip(coord, ld.inner_strides))
+                    if pos < 0 or pos >= view.size:
+                        raise PDGCBoundsError(
+                            f"StridedLoad index {pos} out of bounds for buffer "
+                            f"{ld.buf_name!r} of size {view.size}"
+                        )
+                    init_vals[nid] = np.array(view[pos], dtype=ld.dtype)
 
         scalar_vals = eval_scalar_graph(stage.body, init_vals, None, dim_values, custom_ops)
 
@@ -285,15 +346,21 @@ def exec_batch_loop(
                     buf[full_idx] = np.minimum(cur, val).item()
 
         for sc, idx_view in zip(stage.scatters, scatter_idx_views):
-            buf = buffers[sc.buf_name]
+            raw_buf = buffers[sc.buf_name]
+            buf_rows = int(raw_buf.shape[0])
+            buf: np.ndarray = (
+                raw_buf.reshape((buf_rows, *sc.table_inner_shape))
+                if raw_buf.shape[1:] != sc.table_inner_shape
+                else raw_buf
+            )
             if isinstance(sc, ScatterAdd):
                 coord = tuple(0 if m is None else loop_idx[m] for m in sc.idx_dim_map)
                 cursor = 0
                 for idx_inner in np.ndindex(sc.idx_inner_shape):
                     row = int(idx_view[coord + idx_inner])
-                    if row < 0 or row >= buf.shape[0]:
+                    if row < 0 or row >= buf_rows:
                         raise PDGCBoundsError(
-                            f"ScatterAdd index {row} out of bounds for dim {buf.shape[0]}"
+                            f"ScatterAdd index {row} out of bounds for dim {buf_rows}"
                         )
                     for tbl_inner in np.ndindex(sc.table_inner_shape):
                         nid = sc.node_ids[cursor]
@@ -311,9 +378,9 @@ def exec_batch_loop(
                 base_row, cursor = int(idx_view[coord]), 0
                 for w in range(sc.width):
                     row = base_row + sc.offset + w
-                    if row < 0 or row >= buf.shape[0]:
+                    if row < 0 or row >= buf_rows:
                         raise PDGCBoundsError(
-                            f"ScatterAddWindow index {row} out of bounds for dim {buf.shape[0]}"
+                            f"ScatterAddWindow index {row} out of bounds for dim {buf_rows}"
                         )
                     for tbl_inner in np.ndindex(sc.table_inner_shape):
                         nid = sc.node_ids[cursor]
@@ -326,6 +393,8 @@ def exec_batch_loop(
                                 )
                             fi = (row,) + tbl_inner
                             buf[fi] = np.add(np.array(buf[fi], dtype=sc.dtype), val).item()
+            if buf is not raw_buf and not np.shares_memory(buf, raw_buf):
+                raw_buf[...] = buf.reshape(raw_buf.shape)
 
         for sp, (r_buf, c_buf) in zip(stage.sparse_accums, sp_idx_views):
             buf = buffers[sp.buf_name]
@@ -366,6 +435,49 @@ def exec_batch_loop(
                         f"CSCSparseAccum dtype mismatch: {val.dtype} vs {csc.dtype}"
                     )
                 buf[pos] = np.add(np.array(buf[pos], dtype=csc.dtype), val).item()
+
+        for ss, s_flat in zip(stage.strided_stores, strided_store_views):
+            b_off = 0
+            for mapped in ss.dim_map:
+                if mapped is None:
+                    continue
+                b_off = b_off * loop_shape[mapped] + loop_idx[mapped]
+            base = b_off * ss.batch_inner_stride + ss.base_offset
+            for ax, st in ss.axis_strides:
+                base += loop_idx[ax] * st
+            for nid, coord in zip(ss.node_ids, np.ndindex(ss.inner_shape)):
+                if nid is None:
+                    continue
+                pos = base + sum(c * s for c, s in zip(coord, ss.inner_strides))
+                if pos < 0 or pos >= s_flat.size:
+                    raise PDGCBoundsError(
+                        f"StridedStore index {pos} out of bounds for buffer "
+                        f"{ss.buf_name!r} of size {s_flat.size}"
+                    )
+                val = scalar_vals[nid]
+                if val.dtype != ss.dtype:
+                    raise PDGCTypeError(
+                        f"StridedStore dtype mismatch: {val.dtype} vs {ss.dtype}"
+                    )
+                if ss.accumulate:
+                    s_flat[pos] = np.add(np.array(s_flat[pos], dtype=ss.dtype), val).item()
+                else:
+                    s_flat[pos] = val.item()
+
+    for st, view in zip(stage.stores, store_views):
+        raw_buf = buffers[st.buf_name]
+        if view is not raw_buf and not np.shares_memory(view, raw_buf):
+            raw_buf[...] = view.reshape(raw_buf.shape)
+
+    for red, view in zip(stage.reductions, red_views):
+        raw_buf = buffers[red.buf_name]
+        if view is not raw_buf and not np.shares_memory(view, raw_buf):
+            raw_buf[...] = view.reshape(raw_buf.shape)
+
+    for ss, s_flat in zip(stage.strided_stores, strided_store_views):
+        raw_buf = buffers[ss.buf_name]
+        if s_flat is not raw_buf and not np.shares_memory(s_flat, raw_buf):
+            raw_buf[...] = s_flat.reshape(raw_buf.shape)
 
 
 __all__ = ["validate_dim_map", "exec_batch_loop"]

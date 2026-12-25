@@ -16,6 +16,8 @@ from ...typing.dtypes import is_float_dtype
 from ...typing.shapes import HybridShape, SymDim
 from ..ir.kernel_ir import ReduceOpKind
 from ..ir.tensor_ir import (
+    AffineScatterAddPayload,
+    AffineSlicePayload,
     BatchPermutePayload,
     BroadcastPayload,
     ConcatInnerPayload,
@@ -161,6 +163,72 @@ def eval_tensor_graph_inner(
             if res.shape != exp_shape:
                 raise PDGCShapeError(f"SLICE_INNER shape mismatch: {res.shape} vs {exp_shape}")
             values[node.id] = res
+        elif op is TensorOp.AFFINE_SLICE:
+            assert isinstance(payload, AffineSlicePayload)
+            arg_node = nodes_by_id[node.args[0]]
+            val = values[node.args[0]]
+            if val.dtype != node.dtype:
+                raise PDGCTypeError(
+                    f"AFFINE_SLICE dtype mismatch: {val.dtype} vs {node.dtype}"
+                )
+            batch_shape = tuple(
+                dim_values[d] if isinstance(d, SymDim) else d for d in arg_node.shape.batch_dims
+            )
+            inner_size = arg_node.shape.inner_size
+            out_shape = node.shape.concrete(dim_values)
+            if prod(payload.out_inner) == 0:
+                res = np.empty(out_shape, dtype=node.dtype)
+            else:
+                idx_grid = np.full(payload.out_inner, payload.offset, dtype=np.intp)
+                for ax, (dim_len, st) in enumerate(zip(payload.out_inner, payload.strides)):
+                    if st != 0:
+                        sh = [1] * len(payload.out_inner)
+                        sh[ax] = dim_len
+                        idx_grid = (
+                            idx_grid + np.arange(dim_len, dtype=np.intp).reshape(sh) * st
+                        )
+                if int(idx_grid.min()) < 0 or int(idx_grid.max()) >= inner_size:
+                    raise PDGCBoundsError(
+                        f"AFFINE_SLICE index out of bounds for inner_size {inner_size}"
+                    )
+                flat = val.reshape(*batch_shape, inner_size)
+                res = flat[..., idx_grid.reshape(-1)].reshape(out_shape)
+            if res.shape != out_shape:
+                raise PDGCShapeError(f"AFFINE_SLICE shape mismatch: {res.shape} vs {out_shape}")
+            values[node.id] = res
+        elif op is TensorOp.AFFINE_SCATTER_ADD:
+            assert isinstance(payload, AffineScatterAddPayload)
+            arg_node = nodes_by_id[node.args[0]]
+            val = values[node.args[0]]
+            if val.dtype != node.dtype:
+                raise PDGCTypeError(
+                    f"AFFINE_SCATTER_ADD dtype mismatch: {val.dtype} vs {node.dtype}"
+                )
+            batch_shape = tuple(
+                dim_values[d] if isinstance(d, SymDim) else d for d in arg_node.shape.batch_dims
+            )
+            out_shape = node.shape.concrete(dim_values)
+            target_size = node.shape.inner_size
+            out_flat = np.zeros((*batch_shape, target_size), dtype=node.dtype)
+            val_inner = arg_node.shape.inner_shape
+            if prod(val_inner) > 0 and prod(batch_shape) > 0:
+                idx_grid = np.full(val_inner, payload.offset, dtype=np.intp)
+                for ax, (dim_len, st) in enumerate(zip(val_inner, payload.strides)):
+                    if st != 0:
+                        sh = [1] * len(val_inner)
+                        sh[ax] = dim_len
+                        idx_grid = (
+                            idx_grid + np.arange(dim_len, dtype=np.intp).reshape(sh) * st
+                        )
+                if int(idx_grid.min()) < 0 or int(idx_grid.max()) >= target_size:
+                    raise PDGCBoundsError(
+                        f"AFFINE_SCATTER_ADD index out of bounds for target_size {target_size}"
+                    )
+                flat_idx = idx_grid.reshape(-1)
+                val_flat = val.reshape(*batch_shape, prod(val_inner))
+                for bi in np.ndindex(batch_shape):
+                    np.add.at(out_flat[bi], flat_idx, val_flat[bi])
+            values[node.id] = out_flat.reshape(out_shape)
         elif op is TensorOp.CONCAT_INNER:
             assert isinstance(payload, ConcatInnerPayload)
             if payload.axis < node.shape.batch_ndim or payload.axis >= node.shape.ndim:

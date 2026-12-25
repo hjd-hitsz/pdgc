@@ -353,17 +353,325 @@ def _bench_disk_cache() -> tuple[dict[str, Any], float]:
     }, chk
 
 
+def _bench_adaptive_linalg(repeats: int) -> tuple[dict[str, Any], float]:
+    print("\n[9] Adaptive Linear Algebra & Large Static Axis Scaling")
+    rng = np.random.default_rng(2027)
+    total_chk = 0.0
+    square_mm: list[dict[str, Any]] = []
+    skinny_mm: list[dict[str, Any]] = []
+    factor_ops: list[dict[str, Any]] = []
+    static_axis: list[dict[str, Any]] = []
+
+    print("  Square MATMUL (pdgc default vs forced pure LLVM vs NumPy):")
+    for n in (4, 16, 32, 64, 128, 256):
+        a = np.ascontiguousarray(rng.standard_normal((n, n)))
+        b = np.ascontiguousarray(rng.standard_normal((n, n)))
+        reps = max(3, min(repeats, 5)) if n >= 128 else max(repeats, 9)
+        warm = 1 if n >= 128 else 3
+        ref = a @ b
+
+        def _mm_def(x: Any, y: Any) -> Any:
+            return x @ y
+
+        def _mm_ll(x: Any, y: Any) -> Any:
+            return x @ y
+
+        try:
+            pg.reset_config()
+            j_def = pg.jit(_mm_def, dynamic_axes={0: {}, 1: {}}, backend="llvm")
+            t0 = time.perf_counter()
+            out_def = np.asarray(j_def(a, b))
+            c_def = (time.perf_counter() - t0) * 1000.0
+            s_def = measure_callable(
+                f"adaptive_mm_{n}_default",
+                lambda f=j_def, x=a, y=b: f(x, y),
+                warmup=warm,
+                repeats=reps,
+                cold_compile_ms=c_def,
+                checksum_fn=lambda arr: float(np.sum(np.abs(np.asarray(arr)))),
+                extra={"n": n, "mode": "default"},
+            )
+            pg.update_config("blas_min_dim", 10**6)
+            j_ll = pg.jit(_mm_ll, dynamic_axes={0: {}, 1: {}}, backend="llvm")
+            t0 = time.perf_counter()
+            out_ll = np.asarray(j_ll(a, b))
+            c_ll = (time.perf_counter() - t0) * 1000.0
+            s_ll = measure_callable(
+                f"adaptive_mm_{n}_llvm",
+                lambda f=j_ll, x=a, y=b: f(x, y),
+                warmup=warm,
+                repeats=reps,
+                cold_compile_ms=c_ll,
+                checksum_fn=lambda arr: float(np.sum(np.abs(np.asarray(arr)))),
+                extra={"n": n, "mode": "pure_llvm"},
+            )
+        finally:
+            pg.reset_config()
+
+        s_np = measure_callable(
+            f"adaptive_mm_{n}_numpy",
+            lambda x=a, y=b: x @ y,
+            warmup=warm,
+            repeats=reps,
+            checksum_fn=lambda arr: float(np.sum(np.abs(np.asarray(arr)))),
+            extra={"n": n, "mode": "numpy"},
+        )
+        diff = float(
+            max(np.max(np.abs(out_def - ref)), np.max(np.abs(out_ll - ref)))
+        )
+        total_chk += s_def.checksum + s_ll.checksum + s_np.checksum
+        sp_vs_np = s_np.median_ms / max(s_def.median_ms, 1e-9)
+        sp_vs_ll = s_ll.median_ms / max(s_def.median_ms, 1e-9)
+        square_mm.append(
+            {
+                "n": n,
+                "default": stat_to_dict(s_def),
+                "pure_llvm": stat_to_dict(s_ll),
+                "numpy": stat_to_dict(s_np),
+                "speedup_vs_numpy": sp_vs_np,
+                "speedup_vs_llvm": sp_vs_ll,
+                "max_abs_diff": diff,
+            }
+        )
+        print(
+            f"    {n:3d}x{n:<3d}: def={fmt_time(s_def.median_ms)} | "
+            f"llvm={fmt_time(s_ll.median_ms)} | np={fmt_time(s_np.median_ms)} | "
+            f"def/np={sp_vs_np:5.2f}x def/llvm={sp_vs_ll:5.2f}x diff={diff:.1e}"
+        )
+
+    print("  Skinny/Wide/GEMV MATMUL (pdgc pure LLVM micro-kernel vs NumPy):")
+    for m, k, n in (
+        (10000, 4, 4),
+        (4, 10000, 4),
+        (4, 512, 512),
+        (512, 512, 1),
+        (1, 512, 512),
+    ):
+        a = np.ascontiguousarray(rng.standard_normal((m, k)))
+        b = np.ascontiguousarray(rng.standard_normal((k, n)))
+        ref = a @ b
+
+        def _sk_fn(x: Any, y: Any) -> Any:
+            return x @ y
+
+        j_sk = pg.jit(_sk_fn, dynamic_axes={0: {}, 1: {}}, backend="llvm")
+        t0 = time.perf_counter()
+        out_sk = np.asarray(j_sk(a, b))
+        c_sk = (time.perf_counter() - t0) * 1000.0
+        s_sk = measure_callable(
+            f"adaptive_skinny_{m}x{k}x{n}_pdgc",
+            lambda f=j_sk, x=a, y=b: f(x, y),
+            warmup=3,
+            repeats=max(repeats, 9),
+            cold_compile_ms=c_sk,
+            checksum_fn=lambda arr: float(np.sum(np.abs(np.asarray(arr)))),
+            extra={"m": m, "k": k, "n": n},
+        )
+        s_np = measure_callable(
+            f"adaptive_skinny_{m}x{k}x{n}_numpy",
+            lambda x=a, y=b: x @ y,
+            warmup=3,
+            repeats=max(repeats, 9),
+            checksum_fn=lambda arr: float(np.sum(np.abs(np.asarray(arr)))),
+            extra={"m": m, "k": k, "n": n},
+        )
+        diff = float(np.max(np.abs(out_sk - ref)))
+        total_chk += s_sk.checksum + s_np.checksum
+        ratio = s_np.median_ms / max(s_sk.median_ms, 1e-9)
+        label = f"({m},{k})@({k},{n})"
+        skinny_mm.append(
+            {
+                "shape": label,
+                "pdgc": stat_to_dict(s_sk),
+                "numpy": stat_to_dict(s_np),
+                "speedup_vs_numpy": ratio,
+                "max_abs_diff": diff,
+            }
+        )
+        print(
+            f"    {label:20s}: pdgc={fmt_time(s_sk.median_ms)} | "
+            f"np={fmt_time(s_np.median_ms)} | speedup={ratio:5.2f}x diff={diff:.1e}"
+        )
+
+    print("  Factorizations (CHOLESKY / LU_SOLVE: default vs forced pure LLVM vs NumPy):")
+    for op_name in ("cholesky", "lu_solve"):
+        for n in (16, 64, 128):
+            raw = rng.standard_normal((n, n))
+            spd = np.ascontiguousarray((raw.T @ raw) / n + np.eye(n) * 4.0)
+            rhs = np.ascontiguousarray(rng.standard_normal((n, 2)))
+            reps = max(3, min(repeats, 5)) if n >= 128 else max(repeats, 9)
+            warm = 1 if n >= 128 else 3
+            if op_name == "cholesky":
+                inputs: tuple[np.ndarray, ...] = (spd,)
+                dyn: dict[int, dict[Any, Any]] = {0: {}}
+                ref = np.linalg.cholesky(spd)
+
+                def _op_def(x: Any) -> Any:
+                    return np.linalg.cholesky(x)
+
+                def _op_ll(x: Any) -> Any:
+                    return np.linalg.cholesky(x)
+
+                def _op_np(x: Any) -> Any:
+                    return np.linalg.cholesky(x)
+            else:
+                inputs = (spd, rhs)
+                dyn = {0: {}, 1: {}}
+                ref = np.linalg.solve(spd, rhs)
+
+                def _op_def(x: Any, y: Any) -> Any:
+                    return np.linalg.solve(x, y)
+
+                def _op_ll(x: Any, y: Any) -> Any:
+                    return np.linalg.solve(x, y)
+
+                def _op_np(x: Any, y: Any) -> Any:
+                    return np.linalg.solve(x, y)
+
+            try:
+                pg.reset_config()
+                j_def = pg.jit(_op_def, dynamic_axes=dyn, backend="llvm")
+                t0 = time.perf_counter()
+                out_def = np.asarray(j_def(*inputs))
+                c_def = (time.perf_counter() - t0) * 1000.0
+                s_def = measure_callable(
+                    f"adaptive_{op_name}_{n}_default",
+                    lambda f=j_def, xs=inputs: f(*xs),
+                    warmup=warm,
+                    repeats=reps,
+                    cold_compile_ms=c_def,
+                    checksum_fn=lambda arr: float(np.sum(np.abs(np.asarray(arr)))),
+                    extra={"op": op_name, "n": n, "mode": "default"},
+                )
+                pg.update_config("lapack_min_n", 10**6)
+                j_ll = pg.jit(_op_ll, dynamic_axes=dyn, backend="llvm")
+                t0 = time.perf_counter()
+                out_ll = np.asarray(j_ll(*inputs))
+                c_ll = (time.perf_counter() - t0) * 1000.0
+                s_ll = measure_callable(
+                    f"adaptive_{op_name}_{n}_llvm",
+                    lambda f=j_ll, xs=inputs: f(*xs),
+                    warmup=warm,
+                    repeats=reps,
+                    cold_compile_ms=c_ll,
+                    checksum_fn=lambda arr: float(np.sum(np.abs(np.asarray(arr)))),
+                    extra={"op": op_name, "n": n, "mode": "pure_llvm"},
+                )
+            finally:
+                pg.reset_config()
+
+            s_np = measure_callable(
+                f"adaptive_{op_name}_{n}_numpy",
+                lambda f=_op_np, xs=inputs: f(*xs),
+                warmup=warm,
+                repeats=reps,
+                checksum_fn=lambda arr: float(np.sum(np.abs(np.asarray(arr)))),
+                extra={"op": op_name, "n": n, "mode": "numpy"},
+            )
+            diff = float(
+                max(np.max(np.abs(out_def - ref)), np.max(np.abs(out_ll - ref)))
+            )
+            total_chk += s_def.checksum + s_ll.checksum + s_np.checksum
+            sp_vs_np = s_np.median_ms / max(s_def.median_ms, 1e-9)
+            sp_vs_ll = s_ll.median_ms / max(s_def.median_ms, 1e-9)
+            factor_ops.append(
+                {
+                    "op": op_name,
+                    "n": n,
+                    "default": stat_to_dict(s_def),
+                    "pure_llvm": stat_to_dict(s_ll),
+                    "numpy": stat_to_dict(s_np),
+                    "speedup_vs_numpy": sp_vs_np,
+                    "speedup_vs_llvm": sp_vs_ll,
+                    "max_abs_diff": diff,
+                }
+            )
+            print(
+                f"    {op_name:8s} n={n:3d}: def={fmt_time(s_def.median_ms)} | "
+                f"llvm={fmt_time(s_ll.median_ms)} | np={fmt_time(s_np.median_ms)} | "
+                f"def/np={sp_vs_np:5.2f}x def/llvm={sp_vs_ll:5.2f}x diff={diff:.1e}"
+            )
+
+    print("  Large static axis-split + SIMD (elementwise fusion & reduction):")
+    for shape, red_axis in (((10000, 4), 0), ((4, 10000), 1)):
+        x = np.ascontiguousarray(rng.standard_normal(shape))
+        for kind, fn, np_fn in (
+            (
+                "ew_fuse",
+                lambda a: a * a + 2.5 * a - 1.0,
+                lambda a: a * a + 2.5 * a - 1.0,
+            ),
+            (
+                f"ew_red_ax{red_axis}",
+                lambda a, _ax=red_axis: np.sum(a * a + 1.0, axis=_ax),
+                lambda a, _ax=red_axis: np.sum(a * a + 1.0, axis=_ax),
+            ),
+        ):
+            j_fn = pg.jit(fn, dynamic_axes={0: {}}, backend="llvm")
+            t0 = time.perf_counter()
+            out_j = np.asarray(j_fn(x))
+            c_ms = (time.perf_counter() - t0) * 1000.0
+            ref = np.asarray(np_fn(x))
+            s_pdgc = measure_callable(
+                f"adaptive_static_{shape[0]}x{shape[1]}_{kind}_pdgc",
+                lambda f=j_fn, a=x: f(a),
+                warmup=3,
+                repeats=max(repeats, 9),
+                cold_compile_ms=c_ms,
+                checksum_fn=lambda arr: float(np.sum(np.abs(np.asarray(arr)))),
+                extra={"shape": list(shape), "kind": kind},
+            )
+            s_np = measure_callable(
+                f"adaptive_static_{shape[0]}x{shape[1]}_{kind}_numpy",
+                lambda f=np_fn, a=x: f(a),
+                warmup=3,
+                repeats=max(repeats, 9),
+                checksum_fn=lambda arr: float(np.sum(np.abs(np.asarray(arr)))),
+                extra={"shape": list(shape), "kind": kind},
+            )
+            diff = float(np.max(np.abs(out_j - ref)))
+            total_chk += s_pdgc.checksum + s_np.checksum
+            ratio = s_np.median_ms / max(s_pdgc.median_ms, 1e-9)
+            label = f"{shape[0]}x{shape[1]}_{kind}"
+            static_axis.append(
+                {
+                    "workload": label,
+                    "pdgc": stat_to_dict(s_pdgc),
+                    "numpy": stat_to_dict(s_np),
+                    "speedup_vs_numpy": ratio,
+                    "max_abs_diff": diff,
+                }
+            )
+            print(
+                f"    {label:22s}: pdgc={fmt_time(s_pdgc.median_ms)} | "
+                f"np={fmt_time(s_np.median_ms)} | speedup={ratio:5.2f}x diff={diff:.1e}"
+            )
+
+    return {
+        "square_matmul": square_mm,
+        "skinny_matmul": skinny_mm,
+        "factorizations": factor_ops,
+        "static_axis_simd": static_axis,
+    }, total_chk
+
+
+def run_adaptive_linalg_suite(repeats: int = 7) -> tuple[dict[str, Any], float]:
+    return _bench_adaptive_linalg(repeats)
+
+
 def run_scaling_suite(repeats: int = 7) -> tuple[dict[str, Any], float]:
     sparse_rec, c1 = _bench_sparse_scaling(repeats)
     simd_rec, c2 = _bench_simd_ablation(repeats)
     mt_rec, c3 = _bench_thread_scaling(repeats)
     cache_rec, c4 = _bench_disk_cache()
+    adaptive_rec, c5 = _bench_adaptive_linalg(repeats)
     return {
         "sparse_se2_scaling": sparse_rec,
         "simd_ablation": simd_rec,
         "thread_scaling": mt_rec,
         "disk_cache": cache_rec,
-    }, c1 + c2 + c3 + c4
+        "adaptive_linalg": adaptive_rec,
+    }, c1 + c2 + c3 + c4 + c5
 
 
-__all__ = ["run_scaling_suite"]
+__all__ = ["run_scaling_suite", "run_adaptive_linalg_suite"]

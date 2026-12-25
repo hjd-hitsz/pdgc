@@ -43,7 +43,9 @@ def _graph_has_opaque(graph: ScalarGraph) -> bool:
 
 
 def has_range_entry(kernel_ir: KernelIR) -> bool:
-    if len(kernel_ir.stages) != 1 or kernel_ir.workspaces:
+    if len(kernel_ir.stages) != 1:
+        return False
+    if any(not ws.per_thread_scratch for ws in kernel_ir.workspaces):
         return False
     stage = kernel_ir.stages[0]
     if isinstance(stage, BatchLoop):
@@ -54,12 +56,13 @@ def has_range_entry(kernel_ir: KernelIR) -> bool:
             and not stage.scatters
             and not stage.sparse_accums
             and not stage.csc_accums
+            and not stage.strided_stores
             and stage.stores
             and all((not st.accumulate) and (0 in st.dim_map) for st in stage.stores)
             and not _graph_has_opaque(stage.body)
         )
     if isinstance(stage, SmallLinalgStage):
-        return bool(stage.loop_dims and 0 in stage.output_dim_map)
+        return bool(stage.loop_dims and 0 in stage.output_dim_map and not stage.use_blas)
     return False
 
 
@@ -126,8 +129,20 @@ def _emit_small_linalg_stage(
     out_sh = specs[stage.output_buf].shape
     out_off = horner_offset(builder, out_sh, stage.output_dim_map, lvars, sym_vals)
     out_elem_ptr = builder.gep(buf_ptrs[stage.output_buf], [out_off])
+    work_ptr = buf_ptrs[stage.work_buf] if stage.work_buf is not None else None
+    ipiv_ptr = buf_ptrs[stage.ipiv_buf] if stage.ipiv_buf is not None else None
+    rhs_work_ptr = buf_ptrs[stage.rhs_work_buf] if stage.rhs_work_buf is not None else None
     emit_small_linalg_body(
-        builder, entry_builder, module, stage, in_elem_ptrs, out_elem_ptr, err_numeric_bb
+        builder,
+        entry_builder,
+        module,
+        stage,
+        in_elem_ptrs,
+        out_elem_ptr,
+        err_numeric_bb,
+        work_ptr=work_ptr,
+        ipiv_ptr=ipiv_ptr,
+        rhs_work_ptr=rhs_work_ptr,
     )
     for ibb, dbb in zip(reversed(ibbs), reversed(dbbs)):
         builder.branch(ibb)
@@ -186,7 +201,8 @@ def _emit_kernel_common(
     if outer_range is not None:
         stage0 = kernel_ir.stages[0]
         assert isinstance(stage0, (BatchLoop, SmallLinalgStage))
-        limit0 = sym_vals[stage0.loop_dims[0]]
+        d0 = stage0.loop_dims[0]
+        limit0 = sym_vals[d0] if isinstance(d0, SymDim) else ir.Constant(i64, int(d0))
         s_arg, e_arg = outer_range
         bad_range = builder.or_(
             builder.icmp_signed("<", s_arg, ir.Constant(i64, 0)),

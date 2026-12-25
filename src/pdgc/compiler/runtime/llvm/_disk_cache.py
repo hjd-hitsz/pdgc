@@ -60,6 +60,7 @@ class DiskObjectCache:
         active_feats = sorted(k for k, v in cpu_features.items() if v)
         meta = json.dumps(
             {
+                "abi": 2,
                 "llvmlite": llvmlite.__version__,
                 "triple": target_triple,
                 "cpu": cpu_name,

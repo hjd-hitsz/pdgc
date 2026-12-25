@@ -4,6 +4,7 @@ from math import prod
 
 import numpy as np
 
+from ...config import RuntimeConfig
 from ...exceptions import PDGCShapeError
 from ...typing.dtypes import is_float_dtype
 from ...typing.shapes import HybridShape, SymDim
@@ -146,10 +147,16 @@ def transpose_last2(em: GraphEmitter, node_id: int) -> int:
         raise PDGCShapeError(
             f"transpose_last2 requires >= 2 inner dims, got {src.shape.dims}"
         )
+    out_inner = (*inner[:-2], inner[-1], inner[-2])
+    if inner[-2] == 1 or inner[-1] == 1:
+        return em.reshape_inner(node_id, HybridShape(src.shape.batch_dims + out_inner))
+    if prod(inner) > int(RuntimeConfig.get("inner_unroll_budget")):
+        ndim = src.shape.ndim
+        perm = (*range(ndim - 2), ndim - 1, ndim - 2)
+        return em.batch_permute(node_id, perm)
     grid = np.arange(prod(inner), dtype=np.int64).reshape(inner)
     transposed = np.swapaxes(grid, -1, -2)
     index_map = tuple(int(v) for v in transposed.reshape(-1))
-    out_inner = (*inner[:-2], inner[-1], inner[-2])
     return em.slice_inner(node_id, index_map, out_inner)
 
 

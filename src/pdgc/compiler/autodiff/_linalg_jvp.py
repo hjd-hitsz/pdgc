@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 
 from ...typing.shapes import HybridShape
-from ..ir.tensor_ir import ScalarOp, TensorNode, TrsmPayload
+from ..ir.tensor_ir import MatmulPayload, ScalarOp, TensorNode, TrsmPayload
 from ._graph_ops import GraphEmitter
 from ._linalg_vjp import is_rhs_2d
 from ._shape_ops import transpose_last2
@@ -17,9 +17,19 @@ def emit_matmul_jvp(
 ) -> int | None:
     if ta is None and tb is None:
         return None
+    payload = node.payload
+    assert isinstance(payload, MatmulPayload)
     a_id, b_id = node.args
-    term_a = em.matmul(ta, b_id, node.shape) if ta is not None else None
-    term_b = em.matmul(a_id, tb, node.shape) if tb is not None else None
+    term_a = (
+        em.matmul(ta, b_id, node.shape, trans_a=payload.trans_a, trans_b=payload.trans_b)
+        if ta is not None
+        else None
+    )
+    term_b = (
+        em.matmul(a_id, tb, node.shape, trans_a=payload.trans_a, trans_b=payload.trans_b)
+        if tb is not None
+        else None
+    )
     if term_a is None:
         return term_b
     if term_b is None:

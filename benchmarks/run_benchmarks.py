@@ -10,14 +10,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmarks._stats import collect_env_info, write_json_report
 from benchmarks.bench_cpp_ref import run_cpp_ref_suite
 from benchmarks.bench_solvers import run_solvers_suite
-from benchmarks.bench_sparse_and_scaling import run_scaling_suite
+from benchmarks.bench_sparse_and_scaling import run_adaptive_linalg_suite, run_scaling_suite
 
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="pdgc statistical benchmark suite")
     parser.add_argument(
         "--suite",
-        choices=("all", "solvers", "scaling", "cpp"),
+        choices=("all", "solvers", "scaling", "adaptive_linalg", "cpp"),
         default="all",
     )
     parser.add_argument("--repeats", type=int, default=7)
@@ -48,6 +48,11 @@ def main(argv: list[str] | None = None) -> None:
     if args.suite in ("all", "scaling"):
         data, chk = run_scaling_suite(repeats=args.repeats)
         report["suites"]["scaling"] = data
+        total_chk += chk
+
+    if args.suite == "adaptive_linalg":
+        data, chk = run_adaptive_linalg_suite(repeats=args.repeats)
+        report["suites"]["adaptive_linalg"] = data
         total_chk += chk
 
     if args.suite in ("all", "cpp"):

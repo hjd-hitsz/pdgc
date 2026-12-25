@@ -34,6 +34,10 @@ class RuntimeConfig:
         max_ent_raw = os.environ.get("PDGC_CACHE_MAX_ENTRIES", "128")
         min_batch_raw = os.environ.get("PDGC_PARALLEL_MIN_BATCH", "256")
         simd_raw = os.environ.get("PDGC_ENABLE_SIMD", "1")
+        unroll_raw = os.environ.get("PDGC_INNER_UNROLL_BUDGET", "64")
+        blas_dim_raw = os.environ.get("PDGC_BLAS_MIN_DIM", "24")
+        blas_flops_raw = os.environ.get("PDGC_BLAS_MIN_FLOPS", "32768")
+        lapack_n_raw = os.environ.get("PDGC_LAPACK_MIN_N", "48")
         cls._state = {
             "compilation_cache_dir": cache_dir,
             "persistent_cache_min_compile_time_secs": max(0.0, float(min_sec_raw)),
@@ -41,6 +45,10 @@ class RuntimeConfig:
             "num_threads": cls._default_threads(),
             "parallel_min_batch": max(1, int(min_batch_raw)),
             "enable_simd": simd_raw.strip().lower() not in ("0", "false", "no", "off"),
+            "inner_unroll_budget": max(1, int(unroll_raw)),
+            "blas_min_dim": max(1, int(blas_dim_raw)),
+            "blas_min_flops": max(1, int(blas_flops_raw)),
+            "lapack_min_n": max(1, int(lapack_n_raw)),
         }
         cls._initialized = True
 
@@ -83,7 +91,15 @@ class RuntimeConfig:
                 if v < 0.0:
                     raise ValueError("persistent_cache_min_compile_time_secs must be >= 0")
                 cls._state[key] = v
-            elif key in ("cache_max_entries", "num_threads", "parallel_min_batch"):
+            elif key in (
+                "cache_max_entries",
+                "num_threads",
+                "parallel_min_batch",
+                "inner_unroll_budget",
+                "blas_min_dim",
+                "blas_min_flops",
+                "lapack_min_n",
+            ):
                 iv = int(value)
                 if iv < 1:
                     raise ValueError(f"{key} must be >= 1, got {iv}")

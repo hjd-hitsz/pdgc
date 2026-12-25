@@ -80,6 +80,19 @@ class GatherWindowLoad:
 
 
 @dataclass(frozen=True)
+class StridedLoad:
+    buf_name: str
+    dim_map: tuple[int | None, ...]
+    batch_inner_stride: int
+    base_offset: int
+    axis_strides: tuple[tuple[int, int], ...]
+    inner_shape: tuple[int, ...]
+    inner_strides: tuple[int, ...]
+    dtype: np.dtype
+    node_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class DirectStore:
     buf_name: str
     dim_map: tuple[int | None, ...]
@@ -87,6 +100,20 @@ class DirectStore:
     dtype: np.dtype
     node_ids: tuple[int | None, ...]
     accumulate: bool = False
+
+
+@dataclass(frozen=True)
+class StridedStore:
+    buf_name: str
+    dim_map: tuple[int | None, ...]
+    batch_inner_stride: int
+    base_offset: int
+    axis_strides: tuple[tuple[int, int], ...]
+    inner_shape: tuple[int, ...]
+    inner_strides: tuple[int, ...]
+    dtype: np.dtype
+    node_ids: tuple[int | None, ...]
+    accumulate: bool = True
 
 
 class ReduceOpKind(Enum):
@@ -170,6 +197,12 @@ class SmallLinalgStage:
     dtype: np.dtype
     lower: bool = True
     trans: bool = False
+    trans_a: bool = False
+    trans_b: bool = False
+    work_buf: str | None = None
+    ipiv_buf: str | None = None
+    rhs_work_buf: str | None = None
+    use_blas: bool = False
 
 
 @dataclass(frozen=True)
@@ -186,14 +219,15 @@ class BatchPermuteStage:
 @dataclass(frozen=True)
 class BatchLoop:
     id: int
-    loop_dims: tuple[SymDim, ...]
-    loads: tuple[DirectLoad | ScalarLoad | GatherLoad | GatherWindowLoad, ...] = ()
+    loop_dims: tuple[SymDim | int, ...]
+    loads: tuple[DirectLoad | ScalarLoad | GatherLoad | GatherWindowLoad | StridedLoad, ...] = ()
     stores: tuple[DirectStore, ...] = ()
     reductions: tuple[ReduceStore, ...] = ()
     scatters: tuple[ScatterAdd | ScatterAddWindow, ...] = ()
     sparse_accums: tuple[SparseBlockAccum, ...] = ()
     body: ScalarGraph = field(default_factory=ScalarGraph)
     csc_accums: tuple[CSCSparseAccum, ...] = ()
+    strided_stores: tuple[StridedStore, ...] = ()
     parallelizable: bool = False
 
 
@@ -232,6 +266,7 @@ class WorkspaceBuf:
     shape: HybridShape
     dtype: np.dtype
     zero_init: bool
+    per_thread_scratch: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "dtype", validate_dtype(self.dtype))
@@ -331,7 +366,9 @@ __all__ = [
     "ScalarLoad",
     "GatherLoad",
     "GatherWindowLoad",
+    "StridedLoad",
     "DirectStore",
+    "StridedStore",
     "ReduceOpKind",
     "ReduceStore",
     "ScatterAdd",

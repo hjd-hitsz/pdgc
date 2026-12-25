@@ -74,6 +74,10 @@ def eval_linalg_node(
         a, b = values[node.args[0]], values[node.args[1]]
         if a.dtype != node.dtype or b.dtype != node.dtype:
             raise PDGCTypeError(f"MATMUL dtype mismatch: {a.dtype}, {b.dtype} vs {node.dtype}")
+        if payload.trans_a:
+            a = np.swapaxes(a, -1, -2)
+        if payload.trans_b:
+            b = np.swapaxes(b, -1, -2)
         res = np.asarray(np.matmul(a, b))
         exp_shape = node.shape.concrete(dim_values)
         if res.shape != exp_shape:

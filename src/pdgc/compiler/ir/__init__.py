@@ -24,10 +24,14 @@ from .kernel_ir import (
     SmallLinalgKind,
     SmallLinalgStage,
     SparseBlockAccum,
+    StridedLoad,
+    StridedStore,
     WorkspaceBuf,
 )
 from .op_registry import ScalarOpSpec, scalar_op_specs
 from .tensor_ir import (
+    AffineScatterAddPayload,
+    AffineSlicePayload,
     BatchPermutePayload,
     BroadcastPayload,
     CholeskyPayload,
@@ -79,6 +83,8 @@ __all__ = [
     "ElementwisePayload",
     "BroadcastPayload",
     "SliceInnerPayload",
+    "AffineSlicePayload",
+    "AffineScatterAddPayload",
     "ConcatInnerPayload",
     "ReshapeInnerPayload",
     "BatchPermutePayload",
@@ -112,7 +118,9 @@ __all__ = [
     "ScalarLoad",
     "GatherLoad",
     "GatherWindowLoad",
+    "StridedLoad",
     "DirectStore",
+    "StridedStore",
     "ReduceOpKind",
     "ReduceStore",
     "ScatterAdd",
