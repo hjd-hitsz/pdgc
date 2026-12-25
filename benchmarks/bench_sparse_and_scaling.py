@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -501,36 +502,27 @@ def _bench_adaptive_linalg(repeats: int) -> tuple[dict[str, Any], float]:
             rhs = np.ascontiguousarray(rng.standard_normal((n, 2)))
             reps = max(3, min(repeats, 5)) if n >= 128 else max(repeats, 9)
             warm = 1 if n >= 128 else 3
+            op_def: Callable[..., Any]
+            op_ll: Callable[..., Any]
+            op_np: Callable[..., Any]
             if op_name == "cholesky":
                 inputs: tuple[np.ndarray, ...] = (spd,)
                 dyn: dict[int, dict[Any, Any]] = {0: {}}
                 ref = np.linalg.cholesky(spd)
-
-                def _op_def(x: Any) -> Any:
-                    return np.linalg.cholesky(x)
-
-                def _op_ll(x: Any) -> Any:
-                    return np.linalg.cholesky(x)
-
-                def _op_np(x: Any) -> Any:
-                    return np.linalg.cholesky(x)
+                op_def = lambda x: np.linalg.cholesky(x)
+                op_ll = lambda x: np.linalg.cholesky(x)
+                op_np = lambda x: np.linalg.cholesky(x)
             else:
                 inputs = (spd, rhs)
                 dyn = {0: {}, 1: {}}
                 ref = np.linalg.solve(spd, rhs)
-
-                def _op_def(x: Any, y: Any) -> Any:
-                    return np.linalg.solve(x, y)
-
-                def _op_ll(x: Any, y: Any) -> Any:
-                    return np.linalg.solve(x, y)
-
-                def _op_np(x: Any, y: Any) -> Any:
-                    return np.linalg.solve(x, y)
+                op_def = lambda x, y: np.linalg.solve(x, y)
+                op_ll = lambda x, y: np.linalg.solve(x, y)
+                op_np = lambda x, y: np.linalg.solve(x, y)
 
             try:
                 pg.reset_config()
-                j_def = pg.jit(_op_def, dynamic_axes=dyn, backend="llvm")
+                j_def = pg.jit(op_def, dynamic_axes=dyn, backend="llvm")
                 t0 = time.perf_counter()
                 out_def = np.asarray(j_def(*inputs))
                 c_def = (time.perf_counter() - t0) * 1000.0
@@ -544,7 +536,7 @@ def _bench_adaptive_linalg(repeats: int) -> tuple[dict[str, Any], float]:
                     extra={"op": op_name, "n": n, "mode": "default"},
                 )
                 pg.update_config("lapack_min_n", 10**6)
-                j_ll = pg.jit(_op_ll, dynamic_axes=dyn, backend="llvm")
+                j_ll = pg.jit(op_ll, dynamic_axes=dyn, backend="llvm")
                 t0 = time.perf_counter()
                 out_ll = np.asarray(j_ll(*inputs))
                 c_ll = (time.perf_counter() - t0) * 1000.0
@@ -562,7 +554,7 @@ def _bench_adaptive_linalg(repeats: int) -> tuple[dict[str, Any], float]:
 
             s_np = measure_callable(
                 f"adaptive_{op_name}_{n}_numpy",
-                lambda f=_op_np, xs=inputs: f(*xs),
+                lambda f=op_np, xs=inputs: f(*xs),
                 warmup=warm,
                 repeats=reps,
                 checksum_fn=lambda arr: float(np.sum(np.abs(np.asarray(arr)))),

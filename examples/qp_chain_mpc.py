@@ -264,7 +264,7 @@ def assemble_chain_mpc_sparse_qp(
     p_diag[:nx] = np.tile(w_state, tp1)
     p_diag[nx - 4 : nx] += w_term
     p_diag[nx:] = np.tile(w_ctrl, horizon)
-    p_csc = sp_sparse.diags(p_diag, format="csc")
+    p_csc = sp_sparse.csc_matrix(sp_sparse.diags(p_diag, format="csc"))
 
     q_vec = np.zeros(n, dtype=np.float64)
     q_vec[:nx] = -(np.tile(w_state, tp1) * scenario.x_ref.reshape(-1))

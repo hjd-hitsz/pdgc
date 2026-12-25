@@ -111,7 +111,7 @@ def bench_matrix_qp(repeats: int, quick: bool = False) -> tuple[dict[str, Any], 
     st_ws = measure_callable("sparse_admm_to_ssn", lambda: sp_ssn.solve(warm_start=ws_ad),
                              repeats=repeats, checksum_fn=_qp_chk)
     sp_s = st_ss.median_ms / st_ws.median_ms
-    print(f"  Sparse ({q_s.size:3d},{a_s.shape[0]:3d}): cold={cs:6.1f}ms ssn={fmt_stat(st_ss)} "
+    print(f"  Sparse ({q_s.size:3d},{l_s.size:3d}): cold={cs:6.1f}ms ssn={fmt_stat(st_ss)} "
           f"admm={fmt_stat(st_au)} ws={fmt_stat(st_ws)} sp={sp_s:4.2f}x")
 
     opt_refs: list[dict[str, Any]] = []
