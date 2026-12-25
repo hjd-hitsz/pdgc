@@ -17,12 +17,12 @@ Never flatten unrelated modules directly under `src/pdgc/`. Maintain the 5-layer
 - `src/pdgc/compiler/`: Layer 1 — partially dynamic graph compilation infrastructure:
   - `compiler/ir/`: Immutable typed `tensor_ir.py`, `kernel_ir.py` (including `CSCSparseAccum`), and single-source-of-truth `op_registry.py`.
   - `compiler/autodiff/`: Unified `vjp.py`, `jvp.py`, on-demand `transforms.py`, and `implicit.py`.
-  - `compiler/passes/`: `pipeline.py`, `simplify.py`, `cse_dce.py`, `vmap_lift.py`, `_axis_plan.py`, `cluster.py`, `lower.py`, and `sparse_pattern.py`.
-  - `compiler/runtime/`: `abi.py`, `cache.py`, `parallel.py`, `interpreter.py`, and `llvm/` (`engine.py`, `_blas_symbols.py`, `_simd_emit.py`, `_disk_cache.py`, `_sparse_ldl_emit.py`, `scalar_emit.py`, `kernel_emit.py`, `solver_emit.py`).
+  - `compiler/passes/`: `pipeline.py`, `simplify.py`, `cse_dce.py`, `vmap_lift.py`, `_axis_plan.py`, `cluster.py`, `lower.py`, `sparse_pattern.py`, `_block_symbolic.py`, and `qp_structure.py`.
+  - `compiler/runtime/`: `abi.py`, `cache.py`, `parallel.py`, `interpreter.py`, and `llvm/` (`engine.py`, `_blas_symbols.py`, `_simd_emit.py`, `_disk_cache.py`, `_sparse_ldl_emit.py`, `_block_ldl_emit.py`, `_banded_ldl_emit.py`, `_chain_riccati_emit.py`, `_solver_qp_*.py`, `_solver_sqp*.py`, `scalar_emit.py`, `kernel_emit.py`, `solver_emit.py`).
 - `src/pdgc/frontend/`: Layer 2 — NumPy auto-modeling frontend:
-  - `graph_builder.py`, `ops/` (`elementwise.py`, `indexing.py`, `linalg.py`, `control_flow.py`, `scan.py`, `vmap.py`, `custom.py`, `custom_ad.py`), `tracer/` (`dim_inference.py`, `trace.py`), and `api.py`.
+  - `graph_builder.py`, `ops/` (`elementwise.py`, `indexing.py`, `linalg.py`, `control_flow.py`, `scan.py`, `vmap.py`, `custom.py`, `custom_ad.py`, `qp_diff.py` for `qp_solve` / `qp_solve_sparse`), `tracer/` (`dim_inference.py`, `trace.py`), and `api.py`.
 - `src/pdgc/solvers/`: Layer 3 — domain-agnostic optimization solver library:
-  - `base.py`, `protocol.py`, `line_search/` (`backtracking.py`, `wolfe.py`, `trust_region.py`), `linear/` (`base.py`, `cg.py`, `dense.py`, `sparse.py`), `unconstrained/` (`lbfgs.py`, `bfgs.py`, `newton.py`, `newton_cg.py`, `trust_region_newton.py`, `batched_bfgs.py`), `least_squares/` (`gauss_newton.py`, `lm.py`), `constrained/` (`alm.py`, `sqp.py`).
+  - `base.py`, `protocol.py`, `line_search/` (`backtracking.py`, `wolfe.py`, `trust_region.py`), `linear/` (`base.py`, `cg.py`, `dense.py`, `sparse.py`), `unconstrained/` (`lbfgs.py`, `bfgs.py`, `newton.py`, `newton_cg.py`, `trust_region_newton.py`, `batched_bfgs.py`), `least_squares/` (`gauss_newton.py`, `lm.py`), `constrained/` (`alm.py`, `sqp.py`, `qp.py`), and `qp/` (`types.py`, `solver.py`, `parametric.py`, `batched.py`).
 - `src/pdgc/testing/`: Layer 4 — `gradcheck.py` and `parity.py`.
 - `docs/architecture/`, `tests/`, `examples/`, `benchmarks/`: Architecture invariant docs, modular tests mirroring package layers plus property fuzzing, robotics formulations, and statistical anti-DCE benchmarks.
 
