@@ -2,31 +2,40 @@
 
 ## Scope & Design Principles
 
-`vectro` is a standalone, general-purpose, lightweight Python-to-C++17 batched automatic differentiation and code-generation library for robotics motion planning, optimal control, and nonlinear optimization.
+`vectro` is a standalone, general-purpose, Python-first hybrid-dimension JIT compiler and optimization solver library for robotics motion planning, optimal control, nonlinear least squares, and factor-graph optimization.
 
-- **Strict Domain-Agnosticism in Core (`src/vectro/`)**: Core IR, AD passes, frontend tracer, and C++17 emitters must NEVER hardcode project-specific or sub-domain abstractions (no Lie groups, URDFs, splines, ALM/PHR, catenaries, or specific solvers in core). Optional domain helpers belong strictly under `src/vectro/contrib/`, `examples/`, or `benchmarks/`.
-- **Minimal Dependencies**: Runtime core depends ONLY on Python 3.10+ and NumPy. Generated C++17 headers must have zero external dependencies (`<algorithm>`, `<cmath>`, `<cstddef>`, `<cstdint>`, `<cstring>` only); Eigen and `pybind11` adapters are strictly opt-in.
-- **Fail-Fast & NEP-18 Hygiene**: Never return `NotImplemented` from `__array_ufunc__` or `__array_function__` for unsupported operations (prevents silent `dtype=object` fallbacks); raise explicit `VectroUnsupportedOpError`. Enforce strict dtype matching (no silent float-to-int truncation or mixed `F32`/`F64` without explicit `vt.cast`).
-- **Compiler & Numerical Hygiene**: All generated C++17 code must compile cleanly for both `double` and `float` under `-std=c++17 -O3 -march=native -fno-math-errno -Wall -Wextra -Wconversion -Werror`. Never enable `-ffast-math`. Keep `B == 0` with `nullptr` strictly UB-free.
+- **Python-First & Cross-Platform Open Source**: Runtime core depends ONLY on cross-platform PyPI packages: Python 3.10+, `numpy>=1.24`, `scipy>=1.11`, and `llvmlite>=0.42`. Never bind to machine-local system toolchains (`llvm-dev`, `gcc`/`clang`, `Eigen`, `SuiteSparse`, `pybind11`) or NumPy 2.0-only APIs (`np.lib.array_utils`, unguarded `np.matrix_transpose`, unguarded `np.astype`, internal `np.clip(..., min=, max=)`).
+- **Hybrid-Dimension Structure-Aware JIT**: Separate dynamic batch dimensions (`SymDim`, including `B == 0`) from static local dimensions (`2/3/4/6/6x6` up to `32x32+`). Cache compiled LLVM kernels by static inner shape and symbolic topology so changing batch sizes never triggers recompilation. Fuse Oracle evaluation/differentiation and solver hot loops inside a single LLVM Module to eliminate per-iteration Python callback latency.
+- **Strict Domain-Agnosticism in Core (`src/vectro/`)**: Core typing, compiler, frontend, and generic solvers must NEVER hardcode robotics sub-domain abstractions (no Lie groups, URDFs, splines, catenaries, or task-specific models in core). Domain formulations belong strictly under `examples/` and `benchmarks/`.
+- **Fail-Fast & NEP-18 Hygiene**: Never return `NotImplemented` from `__array_ufunc__` or `__array_function__` for unsupported operations; raise explicit `VectroUnsupportedOpError`. Enforce strict `np.dtype` matching across `{float64, float32, int64, int32, bool_}` with zero silent float-to-int truncation.
 
-## Layout
+## Layered Architecture (Strict Top-Down Unidirectional Dependencies)
 
-- `src/vectro/`: Core library package (types, NEP-18 array tracer, decorators, two-level IR, VJP/JVP AD engine, compiler passes, C++17/Eigen/C-ABI/`pybind11`/CMake emitters, verification harness).
-- `src/vectro/contrib/`: Optional domain recipes outside core (`lie`, `splines`, `integrators`, `losses`).
-- `tests/`: Automated Python + compiled C++17 unit, finite-difference, and adversarial edge-case tests.
-- `examples/` & `benchmarks/`: End-to-end robotics examples and anti-DCE benchmarks.
-- `docs/`: Architecture & design specifications.
+Never flatten unrelated modules directly under `src/vectro/`. Maintain the 5-layer hierarchy (`testing -> solvers -> frontend -> compiler -> typing`; root holds only `__init__.py`, `config.py`, and `exceptions.py`):
+
+- `src/vectro/typing/`: Layer 0 — `dtypes.py`, `shapes.py`, `pytree.py` (zero internal dependencies, `numpy>=1.24` safe).
+- `src/vectro/compiler/`: Layer 1 — hybrid-dimension compilation infrastructure:
+  - `compiler/ir/`: Immutable typed `tensor_ir.py`, `kernel_ir.py` (including `CSCSparseAccum`), and single-source-of-truth `op_registry.py`.
+  - `compiler/autodiff/`: Unified `vjp.py`, `jvp.py`, on-demand `transforms.py`, and `implicit.py`.
+  - `compiler/passes/`: `pipeline.py`, `simplify.py`, `cse_dce.py`, `cluster.py`, `lower.py`, and `sparse_pattern.py`.
+  - `compiler/runtime/`: `abi.py`, `cache.py`, `parallel.py`, `interpreter.py`, and `llvm/` (`engine.py`, `_simd_emit.py`, `_disk_cache.py`, `_sparse_ldl_emit.py`, `scalar_emit.py`, `kernel_emit.py`, `solver_emit.py`).
+- `src/vectro/frontend/`: Layer 2 — NumPy auto-modeling frontend:
+  - `graph_builder.py`, `ops/` (`elementwise.py`, `indexing.py`, `linalg.py`, `control_flow.py`, `custom.py`), `tracer/` (`dim_inference.py`, `trace.py`), and `api.py`.
+- `src/vectro/solvers/`: Layer 3 — domain-agnostic optimization solver library:
+  - `base.py`, `protocol.py`, `line_search/` (`backtracking.py`, `wolfe.py`, `trust_region.py`), `linear/` (`base.py`, `cg.py`, `dense.py`, `sparse.py`), `unconstrained/` (`lbfgs.py`, `bfgs.py`, `newton.py`, `newton_cg.py`, `trust_region_newton.py`, `batched_bfgs.py`), `least_squares/` (`gauss_newton.py`, `lm.py`), `constrained/` (`alm.py`, `sqp.py`).
+- `src/vectro/testing/`: Layer 4 — `gradcheck.py` and `parity.py`.
+- `docs/architecture/`, `tests/`, `examples/`, `benchmarks/`: Architecture invariant docs, modular tests mirroring package layers plus property fuzzing, robotics formulations, and statistical anti-DCE benchmarks.
 
 ## Build, Lint & Test
 
 Use Python 3.10+ and `uv`:
 
-- `uv sync --group dev`: Install development dependencies.
+- `uv sync --group dev`: Install core and development dependencies.
 - `uv run ruff check src/ tests/`: Lint and import checks.
 - `uv run basedpyright src/ tests/`: Static type checks.
-- `uv run pytest`: Run test suite (`-W error::RuntimeWarning` enforced via `pyproject.toml`).
+- `uv run pytest -v`: Run full test suite (`-W error::RuntimeWarning` enforced via `pyproject.toml`).
 
 ## Coding Style & Git
 
-- 4-space indentation, 100-char line limit, clean algorithmic flow, fail-fast without defensive bloat, no fragmented trivial helpers, no redundant AI docstrings/comments.
+- 4-space indentation, 100-char line limit, split files naturally by algorithmic responsibility (aim under 200–400 lines per module), top-level imports only, zero module-level constants, clean algorithmic flow, strict fail-fast, no fragmented trivial helpers, zero AI docstrings/comments.
 - Use Conventional Commits with concise messages (`feat(...)`, `fix(...)`, `docs(...)`, `chore(...)`).

@@ -7,10 +7,11 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest]
         python-version: ["3.10", "3.11", "3.12"]
 
     steps:
@@ -26,10 +27,18 @@ jobs:
         run: uv sync --group dev --python ${{ matrix.python-version }}
 
       - name: Lint (ruff)
-        run: uv run --python ${{ matrix.python-version }} ruff check src/ tests/
+        run: uv run --python ${{ matrix.python-version }} ruff check src/ tests/ examples/ benchmarks/
 
       - name: Type check (basedpyright)
-        run: uv run --python ${{ matrix.python-version }} basedpyright src/ tests/
+        run: uv run --python ${{ matrix.python-version }} basedpyright src/ tests/ examples/ benchmarks/
 
       - name: Test (pytest)
-        run: uv run --python ${{ matrix.python-version }} pytest
+        run: uv run --python ${{ matrix.python-version }} pytest -v
+
+      - name: NumPy 1.24 source hygiene
+        run: uv run --python ${{ matrix.python-version }} python -c "from vectro.testing.parity import check_numpy124_source_hygiene; check_numpy124_source_hygiene('src/vectro')"
+
+      - name: Wheel build hygiene
+        run: |
+          uv build --wheel
+          uv run --python ${{ matrix.python-version }} python -c "import glob, zipfile; wheels = glob.glob('dist/*.whl'); assert len(wheels) == 1, wheels; z = zipfile.ZipFile(wheels[0]); names = z.namelist(); assert 'vectro/__init__.py' in names, names; bad = [n for n in names if n.startswith(('tests/', 'examples/', 'benchmarks/')) or '__pycache__' in n or n.endswith(('.pyc', '.o', '.so', '.pyd'))]; assert not bad, bad; print('wheel ok:', wheels[0], len(names), 'entries')"

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "vectro"
 version = "0.1.0"
-description = "Vectorized Trajectory Optimization via Dynamic-Batch Automatic Differentiation and Zero-Dependency C++17 Code Generation"
+description = "Hybrid-Dimension JIT Compiler and General-Purpose Optimization Solver Library for Python"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -17,9 +17,10 @@ keywords = [
     "motion-planning",
     "trajectory-optimization",
     "automatic-differentiation",
-    "code-generation",
-    "optimal-control",
-    "cpp17",
+    "optimization",
+    "nonlinear-programming",
+    "llvm",
+    "llvmlite",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -29,12 +30,13 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
-    "Programming Language :: C++",
     "Topic :: Scientific/Engineering :: Mathematics",
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
+    "llvmlite>=0.42",
     "numpy>=1.24",
+    "scipy>=1.11",
 ]
 
 [project.urls]
@@ -45,10 +47,8 @@ Issues = "https://github.com/hjd-hitsz/vectro/issues"
 [dependency-groups]
 dev = [
     "basedpyright>=1.28",
-    "pybind11>=2.13",
     "pytest>=8.3",
     "ruff>=0.9",
-    "scipy>=1.11",
 ]
 
 [tool.hatch.build.targets.wheel]
