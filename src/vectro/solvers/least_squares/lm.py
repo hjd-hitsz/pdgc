@@ -126,6 +126,7 @@ class LevenbergMarquardt(Solver):
 
     def run(self, init_params: Any, *args: Any) -> SolverResult:
         plan = self.compile(init_params, *args)
+        x: np.ndarray
         x, extra_arrays, dim_values = extract_runtime_inputs(plan, init_params, args)
         bounds_flat = pack_bounds(self.bounds, plan.flat_layout, dim_values)
         native = run_native_if_available(
@@ -153,6 +154,8 @@ class LevenbergMarquardt(Solver):
         n, dt = x.size, plan.flat_layout.dtype
         gtol = min(self.options.tol, self.options.gtol)
 
+        r_vec: np.ndarray
+        grad: np.ndarray
         r_vec, grad, h_op, diag = oracle.normal_equations(x, mode)
         f_val = 0.5 * float(np.dot(r_vec, r_vec))
         if r_vec.size == 0 or n == 0:
@@ -215,6 +218,7 @@ class LevenbergMarquardt(Solver):
                 free_idx = np.flatnonzero(~binding)
             for _ in range(self.max_inner_steps):
                 h_mat: Any = h_op
+                p: np.ndarray
                 if free_idx is not None:
                     nf = free_idx.size
                     p = np.zeros(n, dtype=dt)
@@ -294,6 +298,8 @@ class LevenbergMarquardt(Solver):
                     nu *= 2.0
                     continue
 
+                x_trial: np.ndarray
+                step: np.ndarray
                 if bounds_flat is not None:
                     x_trial = np.minimum(np.maximum(x + p, bounds_flat[0]), bounds_flat[1])
                     step = x_trial - x

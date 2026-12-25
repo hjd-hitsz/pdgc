@@ -114,6 +114,7 @@ class SQP(Solver):
 
     def run(self, init_params: Any, *args: Any) -> SolverResult:
         plan = self.compile(init_params, *args)
+        x: np.ndarray
         x, extra_arrays, dim_values = extract_runtime_inputs(plan, init_params, args)
         bounds_flat = pack_bounds(self.bounds, plan.flat_layout, dim_values)
         native = run_native_if_available(
@@ -167,14 +168,15 @@ class SQP(Solver):
                 self.cache.stats.compiles, oracle.python_callbacks, oracle.ffi_calls, em,
             )
 
-        b_mat = np.eye(n, dtype=dt)
-        lam_eq = np.zeros(m_eq, dtype=dt)
-        lam_ineq = np.zeros(m_ineq, dtype=dt)
+        b_mat: np.ndarray = np.eye(n, dtype=dt)
+        lam_eq: np.ndarray = np.zeros(m_eq, dtype=dt)
+        lam_ineq: np.ndarray = np.zeros(m_ineq, dtype=dt)
         mu_merit = 1.0
         status = SolverStatus.MAX_ITER
         iters = 0
         grad_norm = float("inf")
         constraint_viol = float("inf")
+        lag_grad: np.ndarray
 
         for k in range(self.options.max_iter):
             eq_viol = float(np.max(np.abs(h_val))) if m_eq > 0 else 0.0
@@ -276,9 +278,9 @@ class SQP(Solver):
 
             alpha = 1.0
             ls_ok = False
-            x_new = x
+            x_new: np.ndarray = x
             for _ in range(self.max_ls_iter):
-                x_try = x + alpha * p
+                x_try: np.ndarray = x + alpha * p
                 if bounds_flat is not None:
                     x_try = np.minimum(np.maximum(x_try, bounds_flat[0]), bounds_flat[1])
                 f_try = oracle.f(x_try)
@@ -307,7 +309,7 @@ class SQP(Solver):
             lam_eq = lam_eq_qp
             lam_ineq = lam_ineq_qp
 
-            old_lag_grad = grad.copy()
+            old_lag_grad: np.ndarray = grad.copy()
             if m_eq > 0:
                 old_lag_grad = old_lag_grad + j_eq.T @ lam_eq
             if m_ineq > 0:
@@ -320,7 +322,7 @@ class SQP(Solver):
                 status = SolverStatus.NUMERIC_ERROR
                 break
 
-            new_lag_grad = grad.copy()
+            new_lag_grad: np.ndarray = grad.copy()
             if m_eq > 0:
                 new_lag_grad = new_lag_grad + j_eq.T @ lam_eq
             if m_ineq > 0:

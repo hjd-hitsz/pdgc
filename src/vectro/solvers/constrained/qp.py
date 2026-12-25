@@ -48,7 +48,8 @@ class DefaultQPSubsolver:
         n = mat.shape[0]
         sym = 0.5 * (mat + mat.T)
         try:
-            return sp_linalg.cho_factor(sym, lower=True, check_finite=False)
+            c, lower = sp_linalg.cho_factor(sym, lower=True, check_finite=False)
+            return np.asarray(c), bool(lower)
         except (np.linalg.LinAlgError, ValueError):
             pass
         diag = np.diag(sym)
@@ -57,10 +58,12 @@ class DefaultQPSubsolver:
         eye = np.eye(n, dtype=mat.dtype)
         for _ in range(12):
             try:
-                return sp_linalg.cho_factor(sym + reg * eye, lower=True, check_finite=False)
+                c, lower = sp_linalg.cho_factor(sym + reg * eye, lower=True, check_finite=False)
+                return np.asarray(c), bool(lower)
             except (np.linalg.LinAlgError, ValueError):
                 reg *= 10.0
-        return sp_linalg.cho_factor(eye, lower=True, check_finite=False)
+        c, lower = sp_linalg.cho_factor(eye, lower=True, check_finite=False)
+        return np.asarray(c), bool(lower)
 
     def solve(self, problem: QPSubproblem) -> QPResult:
         g = np.asarray(problem.g)
