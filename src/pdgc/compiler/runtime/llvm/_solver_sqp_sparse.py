@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import llvmlite.ir as ir
 import numpy as np
@@ -32,10 +32,12 @@ from ._solver_sqp_ops import (
     emit_sqp_l1_lin_fn,
     emit_sqp_viol_merit_fn,
 )
-from ._solver_sqp_sparse_ir import SparseSQPConstraintPlan
 from ._sparse_qp_ops import emit_csc_spmv_fn, emit_csc_spmv_t_fn
 from .kernel_emit import emit_kernel_into_module
 from .scalar_emit import dtype_to_llvm, llvm_const
+
+if TYPE_CHECKING:
+    from ._solver_sqp_sparse_ir import SparseSQPConstraintPlan
 
 
 def _sqp_sparse_ws_builder(

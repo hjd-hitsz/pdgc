@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from .batched import BatchedQP
+from .parametric import ParametricQP, ParametricQPPlan
+from .solver import QP
 from .types import (
     BatchedQPResult,
     QPOptions,
@@ -18,4 +21,8 @@ __all__ = [
     "QPResult",
     "BatchedQPResult",
     "decode_qp_status",
+    "QP",
+    "ParametricQP",
+    "ParametricQPPlan",
+    "BatchedQP",
 ]

@@ -11,6 +11,7 @@ import pytest
 import pdgc as pg
 from pdgc.compiler.autodiff._graph_ops import GraphEmitter
 from pdgc.compiler.ir.tensor_ir import ScalarOp, TensorGraph
+from pdgc.solvers.constrained import DefaultQPSubsolver
 
 
 def _rosenbrock(x: Any) -> Any:
@@ -146,9 +147,18 @@ def test_all_11_primary_solvers_native_fused_single_ffi() -> None:
 
 
 def test_honest_telemetry_for_non_fused_paths() -> None:
+    r_sqp_fused = pg.SQP(
+        lambda x: (x[0] - 2.0) ** 2 + (x[1] - 1.0) ** 2,
+        eq_fun=lambda x: np.stack([x[0] + x[1] - 1.5]),
+        options=pg.SolverOptions(max_iter=60, tol=1e-7, gtol=1e-7, backend="llvm"),
+    ).run(np.array([0.0, 0.0]))
+    assert r_sqp_fused.converged and r_sqp_fused.execution_mode == "native_fused"
+    assert r_sqp_fused.ffi_calls == 1 and r_sqp_fused.python_callbacks == 0
+
     r_sqp = pg.SQP(
         lambda x: (x[0] - 2.0) ** 2 + (x[1] - 1.0) ** 2,
         eq_fun=lambda x: np.stack([x[0] + x[1] - 1.5]),
+        qp_subsolver=DefaultQPSubsolver(),
         options=pg.SolverOptions(max_iter=60, tol=1e-7, gtol=1e-7, backend="llvm"),
     ).run(np.array([0.0, 0.0]))
     assert r_sqp.converged and r_sqp.execution_mode == "compiled_oracle"

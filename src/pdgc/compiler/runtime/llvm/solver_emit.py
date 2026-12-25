@@ -36,6 +36,16 @@ from ._solver_qp_dense import (
     emit_qp_dense_module,
     qp_dense_workspace_bytes,
 )
+from ._solver_qp_fused import (
+    emit_qp_fused_banded_module,
+    emit_qp_fused_chain_module,
+    emit_qp_fused_dense_module,
+    emit_qp_fused_sparse_module,
+    qp_fused_banded_workspace_bytes,
+    qp_fused_chain_workspace_bytes,
+    qp_fused_dense_workspace_bytes,
+    qp_fused_sparse_workspace_bytes,
+)
 from ._solver_qp_sparse import (
     SparseKKTSymbolic,
     build_sparse_kkt_symbolic,
@@ -43,6 +53,8 @@ from ._solver_qp_sparse import (
     emit_qp_sparse_module,
     qp_sparse_workspace_bytes,
 )
+from ._solver_sqp_dense import emit_sqp_dense_module, sqp_dense_workspace_bytes
+from ._solver_sqp_sparse import emit_sqp_sparse_module, sqp_sparse_workspace_bytes
 
 __all__ = [
     "lbfgs_workspace_bytes",
@@ -79,4 +91,16 @@ __all__ = [
     "emit_batched_qp_module",
     "emit_qp_sparse_core_fn",
     "emit_qp_sparse_module",
+    "qp_fused_dense_workspace_bytes",
+    "qp_fused_banded_workspace_bytes",
+    "qp_fused_sparse_workspace_bytes",
+    "qp_fused_chain_workspace_bytes",
+    "emit_qp_fused_dense_module",
+    "emit_qp_fused_banded_module",
+    "emit_qp_fused_sparse_module",
+    "emit_qp_fused_chain_module",
+    "sqp_dense_workspace_bytes",
+    "sqp_sparse_workspace_bytes",
+    "emit_sqp_dense_module",
+    "emit_sqp_sparse_module",
 ]
