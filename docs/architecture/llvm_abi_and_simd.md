@@ -18,7 +18,7 @@ int32_t kernel(
 
 - Pointer arguments `0..3` carry LLVM `noalias`.
 - Internal helper calls inside fused solver modules pass `internal=True` (`internal` linkage) so LLVM `-O3` inlines oracle loops directly into the solver module.
-- **Range-entry contract (parallel batch execution)**: for `BatchLoop.parallelizable == True`, the parallel partitioning ABI appends `(..., int64_t start, int64_t end) -> int32_t` so worker threads evaluate disjoint slices of axis 0 without synchronization.
+- **Range-entry ABI (parallel batch execution)**: `emit_kernel_module` emits `{name}_range` (`emit_kernel_range_into_module` in `kernel_emit.py`) whenever `has_range_entry(kernel_ir)` holds — i.e., a single-stage workspace-free `BatchLoop` (`parallelizable == True`, no reductions/scatters/sparse/CSC/opaque ops, `0 in st.dim_map`) or `SmallLinalgStage` (`loop_dims` non-empty and `0 in output_dim_map`). The range ABI appends `(..., int64_t start, int64_t end) -> int32_t` so worker threads evaluate disjoint slices of axis 0 without synchronization. Batched native solvers (`BatchedNewton`, `BatchedBFGS`) expose analogous `*_range` entries.
 
 ### Return Status Mapping (`KernelStatus` in `abi.py` -> `LLVMKernel.call` in `engine.py`)
 
@@ -40,13 +40,13 @@ Bounds checks come from `KernelIR.gather_bounds()`: input index buffers are veri
 ## 3. Explicit SIMD Intrinsics & IEEE-754 Discipline
 
 - **Feature toggle**: `RuntimeConfig` exposes `enable_simd` (env `VECTRO_ENABLE_SIMD`, default `True`).
-- **Target auto-width**: `compile_module_function` (`engine.py`) compiles with `lljit` against `llvm.get_host_cpu_name()` at `opt=3`. The explicit-SIMD codegen contract queries `llvm.get_host_cpu_features()` to pick lane width (`AVX-512` -> 8×f64 / 16×f32, `AVX2` -> 4×f64 / 8×f32, `NEON` / `SSE2` -> 2×f64 / 4×f32) and emits explicit vector `ir.Function` intrinsic names (such as `llvm.fmuladd.v4f64`) only for ops marked `ScalarOpSpec.simd_vectorizable == True`.
-- **Strict IEEE-754**: `-ffast-math` / unsafe FP math flags are never enabled. Scalar lowering in `scalar_emit.py` uses IEEE-preserving LLVM intrinsics (`llvm.fabs`, `llvm.floor`, `llvm.ceil`, `llvm.sqrt`, `llvm.exp`, `llvm.log`, `llvm.sin`, `llvm.cos`, `llvm.pow`, `llvm.maximum`, `llvm.minimum`) and exact libm symbols (`f64`/`f32` variants from `op_registry.py`). Note: on the `v0.1.0` base commit `f8a96b4`, `kernel_emit.py` emits scalar loops relying on LLVM's `-O3` pass manager; explicit vector-IR emission driven by `ScalarOpSpec.simd_vectorizable` is specified as the backend extension contract.
+- **Target auto-width**: `LLVMJITEngine` (`engine.py`) compiles with `lljit` against `llvm.get_host_cpu_name()` at `opt=3`. `detect_simd_width` (`src/vectro/compiler/runtime/llvm/_simd_emit.py`) queries `llvm.get_host_cpu_features()` to pick lane width (`avx512f` -> 8×f64 / 16×f32, `avx2`/`avx` -> 4×f64 / 8×f32, `neon`/`sse2` -> 2×f64 / 4×f32, otherwise `1`), returning `1` whenever `enable_simd=False` or for non-float dtypes.
+- **Explicit vector IR & strict IEEE-754**: `-ffast-math` / unsafe FP math flags are never enabled. For eligible 1D stride-1 floating-point `BatchLoop` stages using `ScalarOpSpec.simd_vectorizable == True` ops, `emit_batch_loop` (`_batch_loop_emit.py`) dispatches `check_simd_batch_loop` + `emit_simd_batch_loop` (`_batch_loop_simd.py`), fusing `MUL+ADD` / `MUL+SUM` into `llvm.fmuladd.v*`, emitting explicit vector intrinsics (`llvm.sqrt.v*`, `llvm.fabs.v*`, `llvm.floor.v*`, `llvm.ceil.v*`, `llvm.maximum.v*`, `llvm.minimum.v*`, `llvm.vector.reduce.{fadd,fmaximum,fminimum}.v*`), and handling tail elements in the scalar loop. Small `MATMUL` (`_linalg_emit.py`) and fused solver vector primitives (`_solver_common.py`, e.g., `emit_vec_dot`) also emit explicit vector intrinsics via `_simd_emit.py`. Scalar lowering in `scalar_emit.py` uses IEEE-preserving LLVM intrinsics (`llvm.fabs`, `llvm.floor`, `llvm.ceil`, `llvm.sqrt`, `llvm.exp`, `llvm.log`, `llvm.sin`, `llvm.cos`, `llvm.pow`, `llvm.maximum`, `llvm.minimum`) and exact libm symbols (`f64`/`f32` variants from `op_registry.py`).
 
 ## 4. Cross-Platform GIL-Free Multithreading
 
-- **Auto GIL release**: compiled kernels are invoked through `ctypes.CFUNCTYPE` (`engine.py`), which releases Python's GIL across native execution on Linux, macOS, and Windows.
-- **Persistent thread-pool contract**: parallelizable range kernels dispatch disjoint `[start, end)` chunks across a persistent worker pool with per-thread `WorkspacePool` storage and zero Python callbacks inside worker threads.
+- **Auto GIL release**: compiled kernels and native solvers are invoked through `ctypes.CFUNCTYPE` (`engine.py`, `_native_*runners.py`), which releases Python's GIL across native execution on Linux, macOS, and Windows.
+- **Persistent thread pool**: `src/vectro/compiler/runtime/parallel.py` (`_RangeExecutorPool`, `partition_aligned_ranges`, `dispatch_range_chunks`, `shutdown_parallel_pool`) dispatches SIMD-aligned disjoint `[start, end)` chunks across worker threads with per-thread `WorkspacePool` storage and zero Python callbacks inside native execution. Used by `LLVMKernel.call` (`engine.py`) for range-enabled kernels and by `build_native_batched_newton_runner` (`_native_runners.py`) / `build_native_batched_bfgs_runner` (`_native_extra_runners.py`) for batched native solvers.
 - **Configuration (`src/vectro/config.py`)**:
 
 | Config Key | Env Var | Default |
@@ -69,7 +69,8 @@ Bounds checks come from `KernelIR.gather_bounds()`: input index buffers are veri
 - Static arguments are fingerprinted with `freeze_static_value`: arrays hash raw bytes using 16-byte BLAKE2b digests (never `repr()`, avoiding truncation collisions). Read-only C-contiguous arrays reuse digests via `_ReadonlyDigestCache` with `weakref.finalize` cleanup.
 - Shape polymorphism keys on static inner shapes, dtypes, PyTree structure, and symbolic topology so changing dynamic batch lengths (`B`, `P`, `T`, `E`, `V`) achieves `compiles == 1`.
 
-### Opt-In Persistent Disk Cache (Config Contract)
+### Opt-In Persistent Disk Cache (`DiskObjectCache` in `src/vectro/compiler/runtime/llvm/_disk_cache.py`)
 
-- Controlled by `VECTRO_COMPILATION_CACHE_DIR` (disabled by default when `None`).
-- Only entries whose compile latency meets or exceeds `VECTRO_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS` (default `0.1` s) are persisted as native `.o` objects keyed by IR/ABI/target-feature fingerprint.
+- Controlled by `VECTRO_COMPILATION_CACHE_DIR` (disabled by default when `None`) and wired into `LLVMJITEngine.load_or_compile_module` (`engine.py`).
+- Keyed by SHA-256 over JSON metadata (`llvmlite.__version__`, target triple, host CPU name, sorted active CPU features, `opt_level`, `enable_simd`) plus the LLVM IR text.
+- On a miss whose compile latency meets or exceeds `VECTRO_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS` (default `0.1` s), emits native object bytes via `tm.emit_object(llmod)` and writes `<key>.o` atomically (`tempfile.mkstemp` + `os.replace`). On a hit, links directly via `JITLibraryBuilder().add_object_img(cached_obj)`, bypassing LLVM optimization and codegen passes.

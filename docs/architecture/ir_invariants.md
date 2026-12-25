@@ -87,7 +87,7 @@ class ScalarOpSpec:
 
 1. **Layer 1 IR**: add the enum member to `ScalarOp` in `compiler/ir/tensor_ir.py` and its exact `ScalarOpSpec` entry to `scalar_op_specs()` in `compiler/ir/op_registry.py`.
 2. **Layer 1 Autodiff**: add VJP/JVP rules in `compiler/autodiff/_scalar_vjp.py` and `_scalar_jvp.py`.
-3. **Layer 1 Runtimes**: handle evaluation in `compiler/runtime/_scalar_eval.py` (interpreter) and lowering in `compiler/runtime/llvm/scalar_emit.py` (LLVM intrinsic or libm symbol).
+3. **Layer 1 Runtimes**: handle evaluation in `compiler/runtime/_scalar_eval.py` (interpreter), scalar lowering in `compiler/runtime/llvm/scalar_emit.py` (LLVM intrinsic or libm symbol), and vector lowering in `compiler/runtime/llvm/_batch_loop_simd.py` when `simd_vectorizable=True`.
 4. **Layer 2 Frontend**: expose/route the NumPy ufunc or helper in `frontend/ops/elementwise.py` (never return `NotImplemented`; unsupported ops must raise `VectroUnsupportedOpError`).
 5. **Layer 4 / Tests**: extend `tests/test_wave0_contracts.py` (registry completeness), `tests/interpreter/`, `tests/autodiff/`, and `tests/compiler/test_llvm_kernel.py` to assert interpreter/LLVM parity and `check_grad` / `check_jvp` / `check_vjp`.
 
