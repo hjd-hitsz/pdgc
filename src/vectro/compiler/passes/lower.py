@@ -26,6 +26,7 @@ from ..ir.tensor_ir import (
 )
 from ._batch_lower import emit_copy_stage, lower_batch_cluster
 from ._scalar_lower import compute_dim_map
+from ._scan_lower import lower_scan_cluster
 from .cluster import cluster_graph, is_zero_const
 
 
@@ -54,6 +55,11 @@ def _collect_syms_and_ops(
     for reg in graph.regions:
         _collect_syms_and_ops(reg.true_graph, syms, seen_syms, custom_ops)
         _collect_syms_and_ops(reg.false_graph, syms, seen_syms, custom_ops)
+    for sreg in graph.scan_regions:
+        if isinstance(sreg.length_dim, SymDim) and sreg.length_dim not in seen_syms:
+            seen_syms.add(sreg.length_dim)
+            syms.append(sreg.length_dim)
+        _collect_syms_and_ops(sreg.body_graph, syms, seen_syms, custom_ops)
 
 
 def lower_to_kernel_ir(
@@ -63,6 +69,7 @@ def lower_to_kernel_ir(
 ) -> KernelIR:
     nodes = graph.nodes
     regions_by_id = {r.id: r for r in graph.regions}
+    scans_by_id = {r.id: r for r in graph.scan_regions}
     clusters = cluster_graph(graph, output_ids)
 
     input_nodes = sorted(
@@ -126,6 +133,14 @@ def lower_to_kernel_ir(
             for aid in nodes[nid].args:
                 if nodes[aid].op != TensorOp.INPUT:
                     materialized.add(aid)
+        elif cl.kind == "scan":
+            for nid in cl.node_ids:
+                materialized.add(nid)
+            first_p = nodes[cl.node_ids[0]].payload
+            sreg = scans_by_id[getattr(first_p, "region_id")]
+            for dep in (*sreg.init_ids, *sreg.xs_ids, *sreg.env_ids):
+                if nodes[dep].op != TensorOp.INPUT:
+                    materialized.add(dep)
         elif cl.kind == "batch_loop":
             for nid in cl.node_ids:
                 node = nodes[nid]
@@ -226,14 +241,20 @@ def lower_to_kernel_ir(
             assert isinstance(node.payload, BatchPermutePayload)
             src = nodes[node.args[0]]
             dst_buf = buf_of_node[nid]
+            p_ndim = len(node.payload.perm)
+            src_prefix = src.shape.dims[:p_ndim]
+            tail_inner_list: list[int] = []
+            for d in src.shape.dims[p_ndim:]:
+                assert isinstance(d, int)
+                tail_inner_list.append(d)
             stages.append(
                 BatchPermuteStage(
                     len(stages),
                     buf_of_node[src.id],
                     dst_buf,
-                    src.shape.batch_dims,
+                    src_prefix,
                     node.payload.perm,
-                    node.shape.inner_shape,
+                    tuple(tail_inner_list),
                     node.dtype,
                 )
             )
@@ -244,6 +265,21 @@ def lower_to_kernel_ir(
                             len(stages), dst_buf, None, f"out_{pos}", node.shape, node.dtype
                         )
                     )
+        elif cl.kind == "scan":
+            lower_scan_cluster(
+                cl,
+                nodes,
+                scans_by_id,
+                buf_of_node,
+                out_positions,
+                workspaces,
+                stages,
+                syms,
+                seen_syms,
+                custom_ops,
+                name,
+                lower_to_kernel_ir,
+            )
         else:
             lower_batch_cluster(
                 cl,

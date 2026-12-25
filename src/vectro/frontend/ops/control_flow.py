@@ -134,11 +134,9 @@ def cond(
     for leaf in op_leaves:
         if isinstance(leaf, traced_cls) and leaf.builder not in builders:
             builders.append(leaf.builder)
-    if len(builders) > 1:
-        raise VectroScopeError("cond predicate and operands belong to different GraphBuilders")
     if not builders:
         return _eager_cond(pred, true_fn, false_fn, operands)
-    outer = builders[0]
+    outer = builders[0].resolve_builder(pred, *op_leaves)
     pred_traced = outer.lift(pred)
     if not is_bool_dtype(pred_traced.dtype):
         raise VectroTypeError(f"cond predicate must have bool dtype, got {pred_traced.dtype}")

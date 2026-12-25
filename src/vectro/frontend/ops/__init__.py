@@ -2,6 +2,13 @@ from __future__ import annotations
 
 from .control_flow import cond
 from .custom import CustomOpHandle, custom_op
+from .custom_ad import (
+    CustomJVPHandle,
+    CustomVJPHandle,
+    custom_jvp,
+    custom_vjp,
+    stop_gradient,
+)
 from .elementwise import (
     dispatch_ufunc,
     emit_binary,
@@ -54,11 +61,17 @@ from .linalg import (
     linalg_trace,
     trsm,
 )
+from .scan import scan
 
 __all__ = [
     "cond",
     "CustomOpHandle",
     "custom_op",
+    "CustomJVPHandle",
+    "CustomVJPHandle",
+    "custom_jvp",
+    "custom_vjp",
+    "stop_gradient",
     "dispatch_ufunc",
     "emit_binary",
     "emit_broadcast_to",
@@ -105,4 +118,5 @@ __all__ = [
     "linalg_solve",
     "linalg_trace",
     "trsm",
+    "scan",
 ]

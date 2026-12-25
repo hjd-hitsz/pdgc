@@ -4,6 +4,7 @@ from collections.abc import Sequence
 
 from ..ir.kernel_ir import KernelIR
 from ..ir.tensor_ir import TensorGraph
+from ._custom_ad_inline import inline_custom_ad_graph
 from .cluster import fuse_cond_regions
 from .cse_dce import eliminate_cse_dce
 from .lower import lower_to_kernel_ir
@@ -14,6 +15,7 @@ def optimize_graph(
     graph: TensorGraph,
     output_ids: Sequence[int],
 ) -> tuple[TensorGraph, tuple[int, ...]]:
+    graph, output_ids = inline_custom_ad_graph(graph, output_ids)
     cur_g, cur_o = eliminate_cse_dce(graph, output_ids)
     for _ in range(4):
         g_simp, o_simp = simplify_graph(cur_g, cur_o)

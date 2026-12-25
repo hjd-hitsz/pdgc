@@ -12,6 +12,7 @@ from ..ir.kernel_ir import (
     BatchLoop,
     BatchPermuteStage,
     KernelIR,
+    ScanStage,
     SmallLinalgKind,
     SmallLinalgStage,
 )
@@ -111,6 +112,47 @@ def exec_kernel_stages(
                 )
             axes = (*stage.perm, *range(len(stage.src_batch_dims), src.ndim))
             dst[...] = np.transpose(src, axes)
+        elif isinstance(stage, ScanStage):
+            t_len = (
+                dim_values[stage.length_dim]
+                if isinstance(stage.length_dim, SymDim)
+                else int(stage.length_dim)
+            )
+            for ibuf, obuf in zip(stage.init_bufs, stage.carry_out_bufs):
+                buffers[obuf][...] = buffers[ibuf]
+            n_carry = len(stage.init_bufs)
+            n_xs = len(stage.xs_bufs)
+            b_inputs = stage.body_kernel.inputs
+            b_outputs = stage.body_kernel.outputs
+            body_bufs: dict[str, np.ndarray] = {}
+            for k, obuf in enumerate(stage.carry_out_bufs):
+                body_bufs[b_inputs[k].name] = buffers[obuf]
+            for k, ebuf in enumerate(stage.env_bufs):
+                body_bufs[b_inputs[n_carry + n_xs + k].name] = buffers[ebuf]
+            for k, tbuf in enumerate(stage.carry_tmp_bufs):
+                body_bufs[b_outputs[k].name] = buffers[tbuf]
+            for bws, bname in zip(stage.body_kernel.workspaces, stage.body_ws_bufs):
+                body_bufs[bws.name] = buffers[bname]
+            for step in range(t_len):
+                idx = (t_len - 1 - step) if stage.reverse else step
+                for i, xbuf in enumerate(stage.xs_bufs):
+                    x_arr = buffers[xbuf]
+                    body_bufs[b_inputs[n_carry + i].name] = x_arr[idx : idx + 1].reshape(
+                        x_arr.shape[1:]
+                    )
+                for tbuf in stage.carry_tmp_bufs:
+                    buffers[tbuf].fill(0)
+                for j, ybuf in enumerate(stage.y_out_bufs):
+                    y_arr = buffers[ybuf]
+                    y_view = y_arr[idx : idx + 1].reshape(y_arr.shape[1:])
+                    y_view.fill(0)
+                    body_bufs[b_outputs[n_carry + j].name] = y_view
+                for bws, bname in zip(stage.body_kernel.workspaces, stage.body_ws_bufs):
+                    if bws.zero_init:
+                        buffers[bname].fill(0)
+                exec_kernel_stages(stage.body_kernel, body_bufs, dim_values)
+                for obuf, tbuf in zip(stage.carry_out_bufs, stage.carry_tmp_bufs):
+                    buffers[obuf][...] = buffers[tbuf]
         else:
             raise VectroCompileError(f"Unsupported KernelStage: {type(stage).__qualname__}")
 

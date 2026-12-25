@@ -9,6 +9,7 @@ from ..ir.tensor_ir import (
     TensorGraph,
     TensorNode,
     TensorOp,
+    TensorScanRegion,
 )
 
 
@@ -81,8 +82,28 @@ def fuse_cond_regions(
         tg, to = fuse_cond_regions(reg.true_graph, reg.true_outs)
         fg, fo = fuse_cond_regions(reg.false_graph, reg.false_outs)
         rec_regions.append(TensorCondRegion(reg.id, reg.pred_id, reg.env_ids, tg, fg, to, fo))
-    if len(rec_regions) <= 1:
-        return TensorGraph(nodes=list(graph.nodes), regions=rec_regions), tuple(output_ids)
+    rec_scans: list[TensorScanRegion] = []
+    for sreg in graph.scan_regions:
+        all_o = (*sreg.body_carry_outs, *sreg.body_y_outs)
+        bg, bo = fuse_cond_regions(sreg.body_graph, all_o)
+        n_c = len(sreg.body_carry_outs)
+        rec_scans.append(
+            TensorScanRegion(
+                sreg.id,
+                sreg.length_dim,
+                sreg.reverse,
+                sreg.init_ids,
+                sreg.xs_ids,
+                sreg.env_ids,
+                bg,
+                bo[:n_c],
+                bo[n_c:],
+            )
+        )
+    if len(rec_regions) <= 1 or rec_scans:
+        return TensorGraph(
+            nodes=list(graph.nodes), regions=rec_regions, scan_regions=rec_scans
+        ), tuple(output_ids)
 
     cur_nodes = list(graph.nodes)
     cur_regions = list(rec_regions)
@@ -118,6 +139,13 @@ def fuse_cond_regions(
             for j in range(i + 1, len(cur_regions)):
                 r2 = cur_regions[j]
                 if r1.pred_id != r2.pred_id:
+                    continue
+                if (
+                    r1.true_graph.scan_regions
+                    or r1.false_graph.scan_regions
+                    or r2.true_graph.scan_regions
+                    or r2.false_graph.scan_regions
+                ):
                     continue
                 r1_deps = {r1.pred_id, *r1.env_ids}
                 r1_anc = set(r1_deps)

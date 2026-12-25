@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -10,58 +9,36 @@ import numpy as np
 from ...typing.dtypes import validate_dtype
 from ...typing.pytree import PyTreeDef
 from ...typing.shapes import HybridShape, SymDim
-
-
-class ScalarOp(Enum):
-    CONST = "const"
-    LOAD = "load"
-    ENV_ARG = "env_arg"
-    COND_OUT = "cond_out"
-    OPAQUE_CALL = "opaque_call"
-    CAST = "cast"
-    DIM_SIZE = "dim_size"
-    NEG = "neg"
-    ABS = "abs"
-    SIGN = "sign"
-    FLOOR = "floor"
-    CEIL = "ceil"
-    SQRT = "sqrt"
-    EXP = "exp"
-    EXPM1 = "expm1"
-    LOG = "log"
-    LOG1P = "log1p"
-    SIN = "sin"
-    COS = "cos"
-    TAN = "tan"
-    ARCSIN = "arcsin"
-    ARCCOS = "arccos"
-    ARCTAN = "arctan"
-    TANH = "tanh"
-    SINH = "sinh"
-    COSH = "cosh"
-    ASINH = "asinh"
-    ACOSH = "acosh"
-    ATANH = "atanh"
-    ADD = "add"
-    SUB = "sub"
-    MUL = "mul"
-    DIV = "div"
-    POW = "pow"
-    FMOD = "fmod"
-    MAX = "max"
-    MIN = "min"
-    HYPOT = "hypot"
-    ATAN2 = "atan2"
-    LT = "lt"
-    LE = "le"
-    GT = "gt"
-    GE = "ge"
-    EQ = "eq"
-    NE = "ne"
-    AND = "and"
-    OR = "or"
-    NOT = "not"
-    SELECT = "select"
+from ._tensor_payloads import (
+    BatchPermutePayload,
+    BroadcastPayload,
+    CholeskyPayload,
+    ConcatInnerPayload,
+    CondOutPayload,
+    ConstPayload,
+    CustomADOutPayload,
+    CustomOp,
+    DimSizePayload,
+    ElementwisePayload,
+    EnvArgPayload,
+    GatherPayload,
+    GatherWindowPayload,
+    InputPayload,
+    LuSolvePayload,
+    MatmulPayload,
+    OpaqueCallPayload,
+    OpPayload,
+    ReducePayload,
+    ReshapeInnerPayload,
+    ScalarOp,
+    ScanOutPayload,
+    ScatterAdd2DPayload,
+    ScatterAddPayload,
+    ScatterAddWindowPayload,
+    SliceInnerPayload,
+    StopGradientPayload,
+    TrsmPayload,
+)
 
 
 class TensorOp(Enum):
@@ -93,178 +70,9 @@ class TensorOp(Enum):
     SCATTER_ADD_2D = "scatter_add_2d"
     COND_OUT = "cond_out"
     OPAQUE_CALL = "opaque_call"
-
-
-@dataclass(frozen=True)
-class CustomOp:
-    name: str
-    in_shapes: tuple[HybridShape, ...]
-    in_dtypes: tuple[np.dtype, ...]
-    out_shapes: tuple[HybridShape, ...]
-    out_dtypes: tuple[np.dtype, ...]
-    py_fwd: Callable[..., Any]
-    vjp_rule: Callable[..., Any] | None = None
-    jvp_rule: Callable[..., Any] | None = None
-    c_fwd_addr: int = 0
-
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "in_dtypes", tuple(validate_dtype(d) for d in self.in_dtypes)
-        )
-        object.__setattr__(
-            self, "out_dtypes", tuple(validate_dtype(d) for d in self.out_dtypes)
-        )
-
-
-@dataclass(frozen=True)
-class InputPayload:
-    name: str
-    index: int
-    argpos: int
-    is_diff: bool = False
-
-
-@dataclass(frozen=True)
-class ConstPayload:
-    value: Any = None
-    fill: Any = None
-    weak: bool = False
-
-
-@dataclass(frozen=True)
-class EnvArgPayload:
-    slot: int
-
-
-@dataclass(frozen=True)
-class DimSizePayload:
-    sym: SymDim
-
-
-@dataclass(frozen=True)
-class ElementwisePayload:
-    scalar_op: ScalarOp
-
-
-@dataclass(frozen=True)
-class BroadcastPayload:
-    pass
-
-
-@dataclass(frozen=True)
-class SliceInnerPayload:
-    index_map: tuple[int, ...]
-    out_inner: tuple[int, ...]
-
-
-@dataclass(frozen=True)
-class ConcatInnerPayload:
-    axis: int
-    stack: bool
-
-
-@dataclass(frozen=True)
-class ReshapeInnerPayload:
-    pass
-
-
-@dataclass(frozen=True)
-class BatchPermutePayload:
-    perm: tuple[int, ...]
-
-
-@dataclass(frozen=True)
-class ReducePayload:
-    axes: tuple[int, ...]
-    keepdims: bool
-    batch_ndim: int
-
-
-@dataclass(frozen=True)
-class MatmulPayload:
-    pass
-
-
-@dataclass(frozen=True)
-class CholeskyPayload:
-    pass
-
-
-@dataclass(frozen=True)
-class TrsmPayload:
-    lower: bool = True
-    trans: bool = False
-
-
-@dataclass(frozen=True)
-class LuSolvePayload:
-    pass
-
-
-@dataclass(frozen=True)
-class GatherPayload:
-    pass
-
-
-@dataclass(frozen=True)
-class GatherWindowPayload:
-    width: int
-    offset: int = 0
-
-
-@dataclass(frozen=True)
-class ScatterAddPayload:
-    pass
-
-
-@dataclass(frozen=True)
-class ScatterAddWindowPayload:
-    width: int
-    offset: int = 0
-
-
-@dataclass(frozen=True)
-class ScatterAdd2DPayload:
-    pass
-
-
-@dataclass(frozen=True)
-class CondOutPayload:
-    region_id: int
-    slot: int
-
-
-@dataclass(frozen=True)
-class OpaqueCallPayload:
-    custom_op: CustomOp
-    call_id: int
-    out_slot: int
-
-
-OpPayload = (
-    InputPayload
-    | ConstPayload
-    | EnvArgPayload
-    | DimSizePayload
-    | ElementwisePayload
-    | BroadcastPayload
-    | SliceInnerPayload
-    | ConcatInnerPayload
-    | ReshapeInnerPayload
-    | BatchPermutePayload
-    | ReducePayload
-    | MatmulPayload
-    | CholeskyPayload
-    | TrsmPayload
-    | LuSolvePayload
-    | GatherPayload
-    | GatherWindowPayload
-    | ScatterAddPayload
-    | ScatterAddWindowPayload
-    | ScatterAdd2DPayload
-    | CondOutPayload
-    | OpaqueCallPayload
-)
+    STOP_GRADIENT = "stop_gradient"
+    CUSTOM_AD_OUT = "custom_ad_out"
+    SCAN_OUT = "scan_out"
 
 
 @dataclass(frozen=True)
@@ -284,6 +92,8 @@ class TensorNode:
 class TensorGraph:
     nodes: list[TensorNode] = field(default_factory=list)
     regions: list[TensorCondRegion] = field(default_factory=list)
+    custom_ad_regions: list[TensorCustomADRegion] = field(default_factory=list)
+    scan_regions: list[TensorScanRegion] = field(default_factory=list)
 
 
 @dataclass
@@ -295,6 +105,37 @@ class TensorCondRegion:
     false_graph: TensorGraph
     true_outs: tuple[int, ...]
     false_outs: tuple[int, ...]
+
+
+@dataclass
+class TensorCustomADRegion:
+    id: int
+    kind: str
+    name: str
+    input_ids: tuple[int, ...]
+    primal_graph: TensorGraph
+    primal_outs: tuple[int, ...]
+    fwd_graph: TensorGraph | None = None
+    fwd_primal_outs: tuple[int, ...] = ()
+    fwd_res_outs: tuple[int, ...] = ()
+    bwd_graph: TensorGraph | None = None
+    bwd_outs: tuple[int | None, ...] = ()
+    jvp_graph: TensorGraph | None = None
+    jvp_primal_outs: tuple[int, ...] = ()
+    jvp_tan_outs: tuple[int, ...] = ()
+
+
+@dataclass
+class TensorScanRegion:
+    id: int
+    length_dim: int | SymDim
+    reverse: bool
+    init_ids: tuple[int, ...]
+    xs_ids: tuple[int, ...]
+    env_ids: tuple[int, ...]
+    body_graph: TensorGraph
+    body_carry_outs: tuple[int, ...]
+    body_y_outs: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -348,9 +189,14 @@ __all__ = [
     "ScatterAdd2DPayload",
     "CondOutPayload",
     "OpaqueCallPayload",
+    "StopGradientPayload",
+    "CustomADOutPayload",
+    "ScanOutPayload",
     "OpPayload",
     "TensorNode",
     "TensorCondRegion",
+    "TensorCustomADRegion",
+    "TensorScanRegion",
     "TensorGraph",
     "GraphInputSpec",
     "TracedProgram",

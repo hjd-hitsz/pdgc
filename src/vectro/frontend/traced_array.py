@@ -8,6 +8,7 @@ import numpy as np
 from ..compiler.ir.tensor_ir import ScalarOp
 from ..exceptions import VectroShapeError, VectroTypeError, VectroUnsupportedOpError
 from ..typing.dtypes import is_bool_dtype, validate_dtype
+from ..typing.pytree import tree_flatten
 from ..typing.shapes import HybridShape, SymDim
 from .ops.dispatch import dispatch_array_function
 from .ops.elementwise import (
@@ -108,7 +109,9 @@ class TracedArray:
         return d0
 
     def __getitem__(self, key: Any) -> TracedArray:
-        return view_getitem(self.builder, self, key)
+        items = key if isinstance(key, tuple) else (key,)
+        target = self.builder.resolve_builder(*items)
+        return view_getitem(target, self, key)
 
     def __setitem__(self, key: Any, value: Any) -> NoReturn:
         raise VectroUnsupportedOpError(
@@ -156,10 +159,10 @@ class TracedArray:
         return reduce_min(self.builder, self, axis=axis, keepdims=keepdims)
 
     def clip(self, min: Any = None, max: Any = None) -> TracedArray:
-        return emit_clip(self.builder, self, min, max)
+        return emit_clip(self.builder.resolve_builder(min, max), self, min, max)
 
     def dot(self, b: Any, out: Any = None) -> TracedArray:
-        return linalg_dot(self.builder, self, b, out=out)
+        return linalg_dot(self.builder.resolve_builder(b), self, b, out=out)
 
     def __neg__(self) -> TracedArray:
         return emit_unary(self.builder, ScalarOp.NEG, self, numeric_only=True)
@@ -176,105 +179,148 @@ class TracedArray:
         return emit_unary(self.builder, ScalarOp.NOT, self, bool_only=True)
 
     def __add__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.ADD, self, other, numeric_only=True)
+        return emit_binary(
+            self.builder.resolve_builder(other), ScalarOp.ADD, self, other, numeric_only=True
+        )
 
     def __radd__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.ADD, other, self, numeric_only=True)
+        return emit_binary(
+            self.builder.resolve_builder(other), ScalarOp.ADD, other, self, numeric_only=True
+        )
 
     def __sub__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.SUB, self, other, numeric_only=True)
+        return emit_binary(
+            self.builder.resolve_builder(other), ScalarOp.SUB, self, other, numeric_only=True
+        )
 
     def __rsub__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.SUB, other, self, numeric_only=True)
+        return emit_binary(
+            self.builder.resolve_builder(other), ScalarOp.SUB, other, self, numeric_only=True
+        )
 
     def __mul__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.MUL, self, other, numeric_only=True)
+        return emit_binary(
+            self.builder.resolve_builder(other), ScalarOp.MUL, self, other, numeric_only=True
+        )
 
     def __rmul__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.MUL, other, self, numeric_only=True)
+        return emit_binary(
+            self.builder.resolve_builder(other), ScalarOp.MUL, other, self, numeric_only=True
+        )
 
     def __truediv__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.DIV, self, other, promote_int_to_float=True)
+        return emit_binary(
+            self.builder.resolve_builder(other),
+            ScalarOp.DIV,
+            self,
+            other,
+            promote_int_to_float=True,
+        )
 
     def __rtruediv__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.DIV, other, self, promote_int_to_float=True)
+        return emit_binary(
+            self.builder.resolve_builder(other),
+            ScalarOp.DIV,
+            other,
+            self,
+            promote_int_to_float=True,
+        )
 
     def __floordiv__(self, other: Any) -> TracedArray:
-        return emit_floor_divide(self.builder, self, other)
+        return emit_floor_divide(self.builder.resolve_builder(other), self, other)
 
     def __rfloordiv__(self, other: Any) -> TracedArray:
-        return emit_floor_divide(self.builder, other, self)
+        return emit_floor_divide(self.builder.resolve_builder(other), other, self)
 
     def __pow__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.POW, self, other, numeric_only=True)
+        return emit_binary(
+            self.builder.resolve_builder(other), ScalarOp.POW, self, other, numeric_only=True
+        )
 
     def __rpow__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.POW, other, self, numeric_only=True)
+        return emit_binary(
+            self.builder.resolve_builder(other), ScalarOp.POW, other, self, numeric_only=True
+        )
 
     def __mod__(self, other: Any) -> TracedArray:
-        return emit_remainder(self.builder, self, other)
+        return emit_remainder(self.builder.resolve_builder(other), self, other)
 
     def __rmod__(self, other: Any) -> TracedArray:
-        return emit_remainder(self.builder, other, self)
+        return emit_remainder(self.builder.resolve_builder(other), other, self)
 
     def __matmul__(self, other: Any) -> TracedArray:
-        return linalg_matmul(self.builder, self, other)
+        return linalg_matmul(self.builder.resolve_builder(other), self, other)
 
     def __rmatmul__(self, other: Any) -> TracedArray:
-        return linalg_matmul(self.builder, other, self)
+        return linalg_matmul(self.builder.resolve_builder(other), other, self)
 
     def __lt__(self, other: Any) -> TracedArray:
-        return emit_comparison(self.builder, ScalarOp.LT, self, other)
+        return emit_comparison(self.builder.resolve_builder(other), ScalarOp.LT, self, other)
 
     def __le__(self, other: Any) -> TracedArray:
-        return emit_comparison(self.builder, ScalarOp.LE, self, other)
+        return emit_comparison(self.builder.resolve_builder(other), ScalarOp.LE, self, other)
 
     def __gt__(self, other: Any) -> TracedArray:
-        return emit_comparison(self.builder, ScalarOp.GT, self, other)
+        return emit_comparison(self.builder.resolve_builder(other), ScalarOp.GT, self, other)
 
     def __ge__(self, other: Any) -> TracedArray:
-        return emit_comparison(self.builder, ScalarOp.GE, self, other)
+        return emit_comparison(self.builder.resolve_builder(other), ScalarOp.GE, self, other)
 
     def __eq__(self, other: Any) -> Any:
-        return emit_comparison(self.builder, ScalarOp.EQ, self, other, allow_bool=True)
+        return emit_comparison(
+            self.builder.resolve_builder(other), ScalarOp.EQ, self, other, allow_bool=True
+        )
 
     def __ne__(self, other: Any) -> Any:
-        return emit_comparison(self.builder, ScalarOp.NE, self, other, allow_bool=True)
+        return emit_comparison(
+            self.builder.resolve_builder(other), ScalarOp.NE, self, other, allow_bool=True
+        )
 
     def __and__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.AND, self, other, bool_only=True)
+        return emit_binary(
+            self.builder.resolve_builder(other), ScalarOp.AND, self, other, bool_only=True
+        )
 
     def __rand__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.AND, other, self, bool_only=True)
+        return emit_binary(
+            self.builder.resolve_builder(other), ScalarOp.AND, other, self, bool_only=True
+        )
 
     def __or__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.OR, self, other, bool_only=True)
+        return emit_binary(
+            self.builder.resolve_builder(other), ScalarOp.OR, self, other, bool_only=True
+        )
 
     def __ror__(self, other: Any) -> TracedArray:
-        return emit_binary(self.builder, ScalarOp.OR, other, self, bool_only=True)
+        return emit_binary(
+            self.builder.resolve_builder(other), ScalarOp.OR, other, self, bool_only=True
+        )
 
     def __array_ufunc__(
         self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any
     ) -> Any:
+        target = self.builder.resolve_builder(*inputs)
         if method == "__call__":
             if ufunc is np.matmul:
                 out = kwargs.pop("out", None)
                 if kwargs:
                     raise VectroUnsupportedOpError(f"Unsupported kwargs for np.matmul: {kwargs}")
-                return linalg_matmul(self.builder, inputs[0], inputs[1], out=out)
-            return dispatch_ufunc(self.builder, ufunc, inputs, kwargs)
+                return linalg_matmul(target, inputs[0], inputs[1], out=out)
+            return dispatch_ufunc(target, ufunc, inputs, kwargs)
         if method == "at" and ufunc is np.add:
             if kwargs:
                 raise VectroUnsupportedOpError(f"Unsupported kwargs for np.add.at: {kwargs}")
             if len(inputs) != 3:
                 raise TypeError("np.add.at expects 3 arguments (a, indices, b)")
-            return emit_add_at(self.builder, inputs[0], inputs[1], inputs[2])
+            return emit_add_at(target, inputs[0], inputs[1], inputs[2])
         raise VectroUnsupportedOpError(f"Unsupported ufunc method {ufunc.__name__}.{method}")
 
     def __array_function__(
         self, func: Any, types: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
     ) -> Any:
-        return dispatch_array_function(self.builder, func, args, kwargs)
+        leaves, _ = tree_flatten((args, kwargs))
+        target = self.builder.resolve_builder(*leaves)
+        return dispatch_array_function(target, func, args, kwargs)
 
 
 __all__ = ["TracedArray"]

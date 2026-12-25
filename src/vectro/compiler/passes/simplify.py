@@ -5,7 +5,7 @@ from typing import Any
 
 import numpy as np
 
-from ...typing.dtypes import is_bool_dtype, is_float_dtype, is_int_dtype
+from ...typing.dtypes import is_float_dtype
 from ...typing.shapes import HybridShape
 from ..ir.tensor_ir import (
     BatchPermutePayload,
@@ -15,91 +15,16 @@ from ..ir.tensor_ir import (
     ElementwisePayload,
     ReshapeInnerPayload,
     ScalarOp,
+    ScanOutPayload,
     SliceInnerPayload,
     TensorCondRegion,
     TensorGraph,
     TensorNode,
     TensorOp,
+    TensorScanRegion,
 )
+from ._const_fold import try_fold_scalar
 from ._hoist import hoist_and_recognize_stencils, uniform_const
-
-
-def _try_fold_scalar(op: ScalarOp, vals: list[Any], dtype: np.dtype) -> tuple[bool, Any]:
-    if is_bool_dtype(dtype):
-        if op == ScalarOp.NOT:
-            return True, not bool(vals[0])
-        if op == ScalarOp.AND:
-            return True, bool(vals[0]) and bool(vals[1])
-        if op == ScalarOp.OR:
-            return True, bool(vals[0]) or bool(vals[1])
-        if op == ScalarOp.SELECT:
-            return True, bool(vals[1] if vals[0] else vals[2])
-        if op == ScalarOp.EQ:
-            return True, vals[0] == vals[1]
-        if op == ScalarOp.NE:
-            return True, vals[0] != vals[1]
-        if op == ScalarOp.LT:
-            return True, vals[0] < vals[1]
-        if op == ScalarOp.LE:
-            return True, vals[0] <= vals[1]
-        if op == ScalarOp.GT:
-            return True, vals[0] > vals[1]
-        if op == ScalarOp.GE:
-            return True, vals[0] >= vals[1]
-        if op == ScalarOp.CAST:
-            return True, bool(vals[0])
-        return False, None
-    if is_int_dtype(dtype):
-        if op == ScalarOp.NEG:
-            return True, int(-vals[0])
-        if op == ScalarOp.ABS:
-            return True, int(abs(vals[0]))
-        if op == ScalarOp.ADD:
-            return True, int(vals[0] + vals[1])
-        if op == ScalarOp.SUB:
-            return True, int(vals[0] - vals[1])
-        if op == ScalarOp.MUL:
-            return True, int(vals[0] * vals[1])
-        if op == ScalarOp.MAX:
-            return True, int(max(vals[0], vals[1]))
-        if op == ScalarOp.MIN:
-            return True, int(min(vals[0], vals[1]))
-        if op == ScalarOp.SELECT:
-            return True, int(vals[1] if vals[0] else vals[2])
-        if op == ScalarOp.CAST:
-            return True, int(vals[0])
-        return False, None
-    if is_float_dtype(dtype):
-        a = float(vals[0])
-        if op == ScalarOp.CAST:
-            res = float(vals[0])
-        elif op == ScalarOp.NEG:
-            res = -a
-        elif op == ScalarOp.ABS:
-            res = abs(a)
-        elif op == ScalarOp.ADD:
-            res = a + float(vals[1])
-        elif op == ScalarOp.SUB:
-            res = a - float(vals[1])
-        elif op == ScalarOp.MUL:
-            res = a * float(vals[1])
-        elif op == ScalarOp.DIV:
-            b = float(vals[1])
-            if b == 0.0:
-                return False, None
-            res = a / b
-        elif op == ScalarOp.MAX:
-            res = max(a, float(vals[1]))
-        elif op == ScalarOp.MIN:
-            res = min(a, float(vals[1]))
-        elif op == ScalarOp.SELECT:
-            res = float(vals[1] if vals[0] else vals[2])
-        else:
-            return False, None
-        if not np.isfinite(res):
-            return False, None
-        return True, float(np.asarray(res, dtype=dtype).item())
-    return False, None
 
 
 def _algebraic_simplify(
@@ -108,9 +33,12 @@ def _algebraic_simplify(
 ) -> tuple[TensorGraph, tuple[int, ...]]:
     new_nodes: list[TensorNode] = []
     new_regions: list[TensorCondRegion] = []
+    new_scans: list[TensorScanRegion] = []
     id_map: dict[int, int] = {}
     region_map: dict[int, int] = {}
+    scan_map: dict[int, int] = {}
     regions_by_id = {reg.id: reg for reg in graph.regions}
+    scans_by_id = {reg.id: reg for reg in graph.scan_regions}
 
     def emit(
         op: TensorOp,
@@ -133,7 +61,37 @@ def _algebraic_simplify(
         remapped = tuple(id_map[a] for a in node.args)
         new_id: int | None = None
 
-        if node.op == TensorOp.COND_OUT:
+        if node.op == TensorOp.SCAN_OUT:
+            assert isinstance(node.payload, ScanOutPayload)
+            rid = node.payload.region_id
+            if rid not in scan_map:
+                old_s = scans_by_id[rid]
+                all_o = (*old_s.body_carry_outs, *old_s.body_y_outs)
+                bg, bo = _algebraic_simplify(old_s.body_graph, all_o)
+                n_c = len(old_s.body_carry_outs)
+                new_srid = len(new_scans)
+                new_scans.append(
+                    TensorScanRegion(
+                        new_srid,
+                        old_s.length_dim,
+                        old_s.reverse,
+                        tuple(id_map[i] for i in old_s.init_ids),
+                        tuple(id_map[x] for x in old_s.xs_ids),
+                        tuple(id_map[e] for e in old_s.env_ids),
+                        bg,
+                        bo[:n_c],
+                        bo[n_c:],
+                    )
+                )
+                scan_map[rid] = new_srid
+            new_id = emit(
+                TensorOp.SCAN_OUT,
+                (),
+                node.shape,
+                node.dtype,
+                ScanOutPayload(scan_map[rid], node.payload.is_carry, node.payload.slot),
+            )
+        elif node.op == TensorOp.COND_OUT:
             assert isinstance(node.payload, CondOutPayload)
             rid = node.payload.region_id
             if rid not in region_map:
@@ -227,7 +185,7 @@ def _algebraic_simplify(
             sop = node.payload.scalar_op
             consts = [uniform_const(new_nodes[aid]) for aid in remapped]
             if all(ok for ok, _ in consts):
-                fok, fval = _try_fold_scalar(sop, [v for _, v in consts], node.dtype)
+                fok, fval = try_fold_scalar(sop, [v for _, v in consts], node.dtype)
                 if fok:
                     new_id = emit(
                         TensorOp.CONST, (), node.shape, node.dtype, ConstPayload(fill=fval)
@@ -362,7 +320,7 @@ def _algebraic_simplify(
 
         id_map[node.id] = new_id
 
-    return TensorGraph(nodes=new_nodes, regions=new_regions), tuple(
+    return TensorGraph(nodes=new_nodes, regions=new_regions, scan_regions=new_scans), tuple(
         id_map[oid] for oid in output_ids
     )
 

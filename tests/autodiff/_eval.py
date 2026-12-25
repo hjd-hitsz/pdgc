@@ -10,6 +10,7 @@ from vectro.compiler.ir.tensor_ir import (
     ConcatInnerPayload,
     CondOutPayload,
     ConstPayload,
+    CustomADOutPayload,
     DimSizePayload,
     ElementwisePayload,
     EnvArgPayload,
@@ -17,6 +18,7 @@ from vectro.compiler.ir.tensor_ir import (
     OpaqueCallPayload,
     ReducePayload,
     ScalarOp,
+    ScanOutPayload,
     ScatterAddWindowPayload,
     SliceInnerPayload,
     TensorGraph,
@@ -225,6 +227,8 @@ def eval_tensor_graph(
     vals: list[np.ndarray] = []
     region_cache: dict[int, tuple[np.ndarray, ...]] = {}
     opaque_cache: dict[int, tuple[np.ndarray, ...]] = {}
+    custom_cache: dict[int, tuple[np.ndarray, ...]] = {}
+    scan_cache: dict[int, tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]] = {}
 
     for node in graph.nodes:
         op = node.op
@@ -351,6 +355,19 @@ def eval_tensor_graph(
             out = np.array(vals[node.args[0]], dtype=dtype, copy=True)
             np.add.at(out, (vals[node.args[1]], vals[node.args[2]]), vals[node.args[3]])
             vals.append(out)
+        elif op == TensorOp.STOP_GRADIENT:
+            vals.append(np.asarray(vals[node.args[0]], dtype=dtype))
+        elif op == TensorOp.CUSTOM_AD_OUT:
+            payload = node.payload
+            assert isinstance(payload, CustomADOutPayload)
+            rid = payload.region_id
+            if rid not in custom_cache:
+                region = next(r for r in graph.custom_ad_regions if r.id == rid)
+                env_vals = [vals[iid] for iid in region.input_ids]
+                custom_cache[rid] = eval_tensor_graph(
+                    region.primal_graph, {}, dim_values, region.primal_outs, env_vals
+                )
+            vals.append(np.asarray(custom_cache[rid][payload.slot], dtype=dtype))
         elif op == TensorOp.COND_OUT:
             payload = node.payload
             assert isinstance(payload, CondOutPayload)
@@ -358,6 +375,42 @@ def eval_tensor_graph(
             if rid not in region_cache:
                 region_cache[rid] = _eval_cond_region(graph, rid, vals, dim_values)
             vals.append(region_cache[rid][payload.slot])
+        elif op == TensorOp.SCAN_OUT:
+            payload = node.payload
+            assert isinstance(payload, ScanOutPayload)
+            rid = payload.region_id
+            if rid not in scan_cache:
+                sreg = next(r for r in graph.scan_regions if r.id == rid)
+                t_len = (
+                    dim_values[sreg.length_dim]
+                    if isinstance(sreg.length_dim, SymDim)
+                    else int(sreg.length_dim)
+                )
+                carries = [vals[iid].copy() for iid in sreg.init_ids]
+                xs_arrs = [vals[xid] for xid in sreg.xs_ids]
+                env_arrs = [vals[eid] for eid in sreg.env_ids]
+                y_bufs = [
+                    np.empty(
+                        (t_len, *sreg.body_graph.nodes[yid].shape.concrete(dim_values)),
+                        dtype=sreg.body_graph.nodes[yid].dtype,
+                    )
+                    for yid in sreg.body_y_outs
+                ]
+                all_b_outs = (*sreg.body_carry_outs, *sreg.body_y_outs)
+                n_c = len(sreg.body_carry_outs)
+                for step in range(t_len):
+                    idx = (t_len - 1 - step) if sreg.reverse else step
+                    step_xs = [np.asarray(x[idx]) for x in xs_arrs]
+                    res = eval_tensor_graph(
+                        sreg.body_graph, {}, dim_values, all_b_outs, [*carries, *step_xs, *env_arrs]
+                    )
+                    carries = [res[k].copy() for k in range(n_c)]
+                    for j in range(len(sreg.body_y_outs)):
+                        y_bufs[j][idx] = res[n_c + j]
+                scan_cache[rid] = (tuple(carries), tuple(y_bufs))
+            c_outs, y_outs = scan_cache[rid]
+            raw_out = c_outs[payload.slot] if payload.is_carry else y_outs[payload.slot]
+            vals.append(np.asarray(raw_out, dtype=dtype))
         elif op == TensorOp.OPAQUE_CALL:
             payload = node.payload
             assert isinstance(payload, OpaqueCallPayload)

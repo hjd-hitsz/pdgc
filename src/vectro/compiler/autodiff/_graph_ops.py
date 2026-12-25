@@ -205,8 +205,9 @@ class GraphEmitter:
         src = self.node(node_id)
         if perm == tuple(range(len(perm))):
             return node_id
-        new_batch = tuple(src.shape.batch_dims[p] for p in perm)
-        out_shape = HybridShape(new_batch + src.shape.inner_shape)
+        k = len(perm)
+        new_prefix = tuple(src.shape.dims[p] for p in perm)
+        out_shape = HybridShape(new_prefix + src.shape.dims[k:])
         return self.add_node(
             TensorOp.BATCH_PERMUTE,
             (node_id,),

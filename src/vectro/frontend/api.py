@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, overload
 
 import numpy as np
 
@@ -24,6 +24,8 @@ def _unwrap_for_transform(
     static_argnums: int | Sequence[int],
     static_argnames: str | Sequence[str],
 ) -> tuple[Callable[..., Any], Mapping[Any, Any] | None, tuple[int, ...], tuple[str, ...]]:
+    if not callable(fn):
+        raise VectroTypeError(f"Expected a callable, got {type(fn).__name__}")
     s_nums, s_names = normalize_static_args(static_argnums, static_argnames)
     if isinstance(fn, CompiledFunction):
         if fn.mode != "jit":
@@ -39,6 +41,7 @@ def _unwrap_for_transform(
     return fn, dynamic_axes, s_nums, s_names
 
 
+@overload
 def jit(
     fn: Callable[..., Any],
     *,
@@ -46,27 +49,60 @@ def jit(
     static_argnums: int | Sequence[int] = (),
     static_argnames: str | Sequence[str] = (),
     backend: str = "llvm",
-) -> CompiledFunction:
+) -> CompiledFunction: ...
+
+
+@overload
+def jit(
+    fn: None = None,
+    *,
+    dynamic_axes: Mapping[Any, Any] | None = None,
+    static_argnums: int | Sequence[int] = (),
+    static_argnames: str | Sequence[str] = (),
+    backend: str = "llvm",
+) -> Callable[[Callable[..., Any]], CompiledFunction]: ...
+
+
+def jit(
+    fn: Callable[..., Any] | None = None,
+    *,
+    dynamic_axes: Mapping[Any, Any] | None = None,
+    static_argnums: int | Sequence[int] = (),
+    static_argnames: str | Sequence[str] = (),
+    backend: str = "llvm",
+) -> CompiledFunction | Callable[[Callable[..., Any]], CompiledFunction]:
+    if backend not in ("llvm", "interpreter"):
+        raise ValueError(f"Unsupported backend: {backend!r}")
     s_nums, s_names = normalize_static_args(static_argnums, static_argnames)
-    if isinstance(fn, CompiledFunction):
+    dyn_copy = None if dynamic_axes is None else dict(dynamic_axes)
+
+    def _wrap(target: Callable[..., Any]) -> CompiledFunction:
+        if not callable(target):
+            raise VectroTypeError(f"jit expects a callable, got {type(target).__name__}")
+        if isinstance(target, CompiledFunction):
+            return CompiledFunction(
+                target.fn,
+                mode=target.mode,
+                argnums=target.argnums,
+                argnums_is_int=target.argnums_is_int,
+                dynamic_axes=dyn_copy if dyn_copy is not None else target.dynamic_axes,
+                static_argnums=s_nums if s_nums else target.static_argnums,
+                static_argnames=s_names if s_names else target.static_argnames,
+                backend=backend,
+                has_aux=target.has_aux,
+            )
         return CompiledFunction(
-            fn.fn,
-            mode=fn.mode,
-            argnums=fn.argnums,
-            argnums_is_int=fn.argnums_is_int,
-            dynamic_axes=dynamic_axes if dynamic_axes is not None else fn.dynamic_axes,
-            static_argnums=s_nums if s_nums else fn.static_argnums,
-            static_argnames=s_names if s_names else fn.static_argnames,
+            target,
+            mode="jit",
+            dynamic_axes=dyn_copy,
+            static_argnums=s_nums,
+            static_argnames=s_names,
             backend=backend,
         )
-    return CompiledFunction(
-        fn,
-        mode="jit",
-        dynamic_axes=dynamic_axes,
-        static_argnums=s_nums,
-        static_argnames=s_names,
-        backend=backend,
-    )
+
+    if fn is None:
+        return _wrap
+    return _wrap(fn)
 
 
 def grad(
@@ -77,6 +113,7 @@ def grad(
     static_argnums: int | Sequence[int] = (),
     static_argnames: str | Sequence[str] = (),
     backend: str = "llvm",
+    has_aux: bool = False,
 ) -> CompiledFunction:
     base_fn, dyn, s_nums, s_names = _unwrap_for_transform(
         fn, dynamic_axes, static_argnums, static_argnames
@@ -91,6 +128,7 @@ def grad(
         static_argnums=s_nums,
         static_argnames=s_names,
         backend=backend,
+        has_aux=bool(has_aux),
     )
 
 
@@ -102,6 +140,7 @@ def value_and_grad(
     static_argnums: int | Sequence[int] = (),
     static_argnames: str | Sequence[str] = (),
     backend: str = "llvm",
+    has_aux: bool = False,
 ) -> CompiledFunction:
     base_fn, dyn, s_nums, s_names = _unwrap_for_transform(
         fn, dynamic_axes, static_argnums, static_argnames
@@ -116,6 +155,7 @@ def value_and_grad(
         static_argnums=s_nums,
         static_argnames=s_names,
         backend=backend,
+        has_aux=bool(has_aux),
     )
 
 
@@ -185,6 +225,31 @@ def jacfwd(
     return CompiledFunction(
         base_fn,
         mode="jacfwd",
+        argnums=norm_argnums,
+        argnums_is_int=is_int,
+        dynamic_axes=None if dyn is None else dict(dyn),
+        static_argnums=s_nums,
+        static_argnames=s_names,
+        backend=backend,
+    )
+
+
+def hessian(
+    fn: Callable[..., Any],
+    argnums: int | Sequence[int] = 0,
+    *,
+    dynamic_axes: Mapping[Any, Any] | None = None,
+    static_argnums: int | Sequence[int] = (),
+    static_argnames: str | Sequence[str] = (),
+    backend: str = "llvm",
+) -> CompiledFunction:
+    base_fn, dyn, s_nums, s_names = _unwrap_for_transform(
+        fn, dynamic_axes, static_argnums, static_argnames
+    )
+    norm_argnums, is_int = normalize_argnums_spec(argnums)
+    return CompiledFunction(
+        base_fn,
+        mode="hessian",
         argnums=norm_argnums,
         argnums_is_int=is_int,
         dynamic_axes=None if dyn is None else dict(dyn),
@@ -315,4 +380,5 @@ __all__ = [
     "hvp",
     "jacrev",
     "jacfwd",
+    "hessian",
 ]

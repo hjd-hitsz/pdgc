@@ -13,6 +13,7 @@ from ...ir.kernel_ir import (
     GatherBound,
     KernelIR,
     ScalarGraph,
+    ScanStage,
     SmallLinalgStage,
     WorkspaceBuf,
 )
@@ -21,6 +22,7 @@ from ..abi import KernelStatus
 from ._batch_loop_emit import emit_batch_loop, emit_bounds_check, horner_offset, shape_elem_count
 from ._ir_kit import WorkspaceLayoutBuilder
 from ._linalg_emit import emit_batch_permute, emit_small_linalg_body
+from ._scan_emit import emit_scan_stage
 from .scalar_emit import dtype_to_mem_llvm
 
 
@@ -314,6 +316,23 @@ def _emit_kernel_common(
                 builder, stage, buf_ptrs[stage.src_buf], buf_ptrs[stage.dst_buf], sym_vals
             )
             written_bufs.add(stage.dst_buf)
+        elif isinstance(stage, ScanStage):
+            emit_scan_stage(
+                builder,
+                entry_builder,
+                module,
+                stage,
+                specs,
+                buf_i8,
+                ws_arg,
+                sym_vals,
+                err_bounds_bb,
+                err_numeric_bb,
+                err_ws_bb,
+                emit_kernel_into_module,
+            )
+            written_bufs.update(stage.carry_out_bufs)
+            written_bufs.update(stage.y_out_bufs)
         else:
             raise VectroCompileError(f"Unsupported KernelStage: {type(stage).__qualname__}")
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, TypeGuard
 
 import numpy as np
@@ -37,6 +38,8 @@ class GraphBuilder:
         *,
         allow_level1_ops: bool = True,
         default_float_dtype: Any = np.float64,
+        parent_builder: GraphBuilder | None = None,
+        capture_fn: Callable[[TracedArray], TracedArray] | None = None,
     ) -> None:
         self.graph: TensorGraph = TensorGraph() if graph is None else graph
         self.dims: DimInference = DimInference() if dims is None else dims
@@ -45,6 +48,8 @@ class GraphBuilder:
         if not is_float_dtype(dt):
             raise VectroTypeError(f"default_float_dtype must be float, got {dt}")
         self.default_float_dtype: np.dtype = dt
+        self.parent_builder: GraphBuilder | None = parent_builder
+        self._capture_fn: Callable[[TracedArray], TracedArray] | None = capture_fn
         self._input_count: int = 0
         self._call_count: int = 0
 
@@ -54,6 +59,34 @@ class GraphBuilder:
     def assert_owned(self, arr: TracedArray) -> None:
         if arr.builder is not self:
             raise VectroScopeError("TracedArray belongs to a different GraphBuilder scope")
+
+    def can_capture_from(self, ancestor: GraphBuilder) -> bool:
+        cur: GraphBuilder | None = self
+        while cur is not None and cur is not ancestor:
+            if cur._capture_fn is None:
+                return False
+            cur = cur.parent_builder
+        return cur is ancestor
+
+    def capture(self, arr: TracedArray) -> TracedArray:
+        if arr.builder is self:
+            return arr
+        if self._capture_fn is None or self.parent_builder is None:
+            raise VectroScopeError("TracedArray belongs to a different GraphBuilder scope")
+        return self._capture_fn(self.parent_builder.capture(arr))
+
+    def resolve_builder(self, *values: Any) -> GraphBuilder:
+        target: GraphBuilder = self
+        for val in values:
+            if isinstance(val, TracedArray):
+                other = val.builder
+                if other is target:
+                    continue
+                if other.can_capture_from(target):
+                    target = other
+                elif not target.can_capture_from(other):
+                    raise VectroScopeError("TracedArray belongs to a different GraphBuilder scope")
+        return target
 
     def next_call_id(self) -> int:
         cid = self._call_count
@@ -189,7 +222,7 @@ class GraphBuilder:
         return self.wrap(nid)
 
     def broadcast_to(self, arr: TracedArray, target_shape: HybridShape) -> TracedArray:
-        self.assert_owned(arr)
+        arr = self.capture(arr)
         cur = self.dims.resolve_shape(arr.hybrid_shape)
         tgt = self.dims.resolve_shape(target_shape)
         if cur == tgt:
@@ -286,7 +319,7 @@ class GraphBuilder:
 
     def lift(self, value: Any, *, hint_dtype: Any = None) -> TracedArray:
         if isinstance(value, TracedArray):
-            self.assert_owned(value)
+            value = self.capture(value)
             if hint_dtype is None:
                 return value
             target = validate_dtype(hint_dtype)

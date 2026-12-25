@@ -50,6 +50,7 @@ def _is_fancy_index(builder: GraphBuilder, item: Any) -> bool:
 
 
 def view_getitem(builder: GraphBuilder, arr: TracedArray, key: Any) -> TracedArray:
+    arr = builder.capture(arr)
     raw_keys: tuple[Any, ...] = key if isinstance(key, tuple) else (key,)
     shape = builder.dims.resolve_shape(arr.hybrid_shape)
     ndim = shape.ndim

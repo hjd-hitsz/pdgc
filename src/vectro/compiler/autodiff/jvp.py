@@ -7,18 +7,21 @@ from ..ir.tensor_ir import (
     BatchPermutePayload,
     ConcatInnerPayload,
     CondOutPayload,
+    CustomADOutPayload,
     ElementwisePayload,
-    EnvArgPayload,
     GatherWindowPayload,
     OpaqueCallPayload,
     ReducePayload,
     ScalarOp,
+    ScanOutPayload,
     ScatterAddWindowPayload,
     SliceInnerPayload,
     TensorGraph,
     TensorOp,
 )
+from ._custom_ad import ancestor_ids, emit_custom_jvp_jvp
 from ._graph_ops import GraphEmitter
+from ._jvp_cond import emit_cond_jvp
 from ._linalg_jvp import (
     emit_cholesky_jvp,
     emit_lu_solve_jvp,
@@ -26,6 +29,7 @@ from ._linalg_jvp import (
     emit_trsm_jvp,
 )
 from ._scalar_jvp import emit_scalar_jvp
+from ._scan_ad import emit_scan_jvp
 from ._shape_ops import clone_tensor_graph, expand_reduced
 from ._structural_ad import emit_opaque_jvp, emit_reduce_extremum_jvp
 
@@ -38,88 +42,20 @@ class JVPResult:
     tangent_output_ids: tuple[int, ...]
 
 
-def _emit_cond_jvp(
-    em: GraphEmitter,
-    region_id: int,
-    slot_nodes: dict[int, int],
-    tangents: dict[int, int],
-) -> None:
-    region = em.graph.regions[region_id]
-    tan_env_slots = [k for k, eid in enumerate(region.env_ids) if eid in tangents]
-    if not tan_env_slots:
-        return
-    jvp_env_ids = region.env_ids + tuple(tangents[region.env_ids[k]] for k in tan_env_slots)
-    base_env_count = len(region.env_ids)
-    num_outs = len(region.true_outs)
-    branch_graphs: list[TensorGraph] = []
-    branch_out_tans: list[list[int | None]] = []
-    branch_emitters: list[GraphEmitter] = []
-    for branch_graph, branch_outs in (
-        (region.true_graph, region.true_outs),
-        (region.false_graph, region.false_outs),
-    ):
-        cloned = clone_tensor_graph(branch_graph)
-        branch_fwd_count = len(cloned.nodes)
-        b_em = GraphEmitter(cloned)
-        env_nodes_by_slot: dict[int, list[int]] = {}
-        for idx in range(branch_fwd_count):
-            b_node = cloned.nodes[idx]
-            if b_node.op == TensorOp.ENV_ARG:
-                assert isinstance(b_node.payload, EnvArgPayload)
-                env_nodes_by_slot.setdefault(b_node.payload.slot, []).append(b_node.id)
-        branch_seeds: dict[int, int] = {}
-        for tan_idx, slot in enumerate(tan_env_slots):
-            outer_env = em.node(region.env_ids[slot])
-            t_env = b_em.add_env_arg(base_env_count + tan_idx, outer_env.shape, outer_env.dtype)
-            for nid in env_nodes_by_slot.get(slot, ()):
-                branch_seeds[nid] = t_env
-        branch_tans = run_jvp_sweep(b_em, branch_fwd_count, branch_seeds)
-        branch_graphs.append(cloned)
-        branch_emitters.append(b_em)
-        branch_out_tans.append([branch_tans.get(oid) for oid in branch_outs])
-
-    active_out_slots = [
-        s
-        for s in range(num_outs)
-        if s in slot_nodes
-        and (branch_out_tans[0][s] is not None or branch_out_tans[1][s] is not None)
-    ]
-    if not active_out_slots:
-        return
-    final_outs: list[tuple[int, ...]] = []
-    for b_idx, b_em in enumerate(branch_emitters):
-        outs_for_branch: list[int] = []
-        for s in active_out_slots:
-            tid = branch_out_tans[b_idx][s]
-            if tid is None:
-                out_node = em.node(slot_nodes[s])
-                tid = b_em.const_fill(0.0, out_node.shape, out_node.dtype)
-            outs_for_branch.append(tid)
-        final_outs.append(tuple(outs_for_branch))
-    new_reg_id = em.add_region(
-        pred_id=region.pred_id,
-        env_ids=jvp_env_ids,
-        true_graph=branch_graphs[0],
-        false_graph=branch_graphs[1],
-        true_outs=final_outs[0],
-        false_outs=final_outs[1],
-    )
-    for out_idx, s in enumerate(active_out_slots):
-        out_node = em.node(slot_nodes[s])
-        tangents[slot_nodes[s]] = em.add_cond_out(
-            new_reg_id, out_idx, out_node.shape, out_node.dtype
-        )
-
-
 def run_jvp_sweep(
     em: GraphEmitter,
     fwd_count: int,
     seed_tangents: dict[int, int],
+    *,
+    output_ids: tuple[int, ...] | None = None,
 ) -> dict[int, int]:
     tangents: dict[int, int] = dict(seed_tangents)
 
     cond_groups: dict[int, dict[int, int]] = {}
     opaque_groups: dict[int, dict[int, int]] = {}
+    custom_groups: dict[int, dict[int, int]] = {}
+    scan_carry_groups: dict[int, dict[int, int]] = {}
+    scan_y_groups: dict[int, dict[int, int]] = {}
     for idx in range(fwd_count):
         node = em.graph.nodes[idx]
         if node.op == TensorOp.COND_OUT:
@@ -128,8 +64,29 @@ def run_jvp_sweep(
         elif node.op == TensorOp.OPAQUE_CALL:
             assert isinstance(node.payload, OpaqueCallPayload)
             opaque_groups.setdefault(node.payload.call_id, {})[node.payload.out_slot] = node.id
+        elif node.op == TensorOp.CUSTOM_AD_OUT:
+            assert isinstance(node.payload, CustomADOutPayload)
+            custom_groups.setdefault(node.payload.region_id, {})[node.payload.slot] = node.id
+        elif node.op == TensorOp.SCAN_OUT:
+            assert isinstance(node.payload, ScanOutPayload)
+            if node.payload.is_carry:
+                scan_carry_groups.setdefault(node.payload.region_id, {})[node.payload.slot] = (
+                    node.id
+                )
+            else:
+                scan_y_groups.setdefault(node.payload.region_id, {})[node.payload.slot] = node.id
     cond_first = {rid: min(slots.values()) for rid, slots in cond_groups.items()}
     opaque_first = {cid: min(slots.values()) for cid, slots in opaque_groups.items()}
+    custom_first = {rid: min(slots.values()) for rid, slots in custom_groups.items()}
+    scan_rids = set(scan_carry_groups) | set(scan_y_groups)
+    scan_first = {
+        rid: min(
+            list(scan_carry_groups.get(rid, {}).values())
+            + list(scan_y_groups.get(rid, {}).values())
+        )
+        for rid in scan_rids
+    }
+    ancestors = None if output_ids is None else ancestor_ids(em.graph, output_ids)
 
     for node_id in range(fwd_count):
         node = em.graph.nodes[node_id]
@@ -139,7 +96,11 @@ def run_jvp_sweep(
             assert isinstance(node.payload, CondOutPayload)
             rid = node.payload.region_id
             if node_id == cond_first[rid]:
-                _emit_cond_jvp(em, rid, cond_groups[rid], tangents)
+                if ancestors is not None and not any(
+                    sid in ancestors for sid in cond_groups[rid].values()
+                ):
+                    continue
+                emit_cond_jvp(em, rid, cond_groups[rid], tangents, run_jvp_sweep)
             continue
 
         if op == TensorOp.OPAQUE_CALL:
@@ -147,6 +108,45 @@ def run_jvp_sweep(
             cid = node.payload.call_id
             if node_id == opaque_first[cid]:
                 emit_opaque_jvp(em, opaque_groups[cid], tangents)
+            continue
+
+        if op == TensorOp.CUSTOM_AD_OUT:
+            assert isinstance(node.payload, CustomADOutPayload)
+            rid = node.payload.region_id
+            if node_id == custom_first[rid]:
+                region = em.graph.custom_ad_regions[rid]
+                if region.kind == "custom_jvp":
+                    emit_custom_jvp_jvp(em, rid, custom_groups[rid], tangents)
+                else:
+                    if ancestors is not None and not any(
+                        sid in ancestors for sid in custom_groups[rid].values()
+                    ):
+                        continue
+                    raise VectroUnsupportedOpError(
+                        f"JVP of custom_vjp {region.name!r} is not defined"
+                    )
+            continue
+
+        if op == TensorOp.SCAN_OUT:
+            assert isinstance(node.payload, ScanOutPayload)
+            rid = node.payload.region_id
+            if node_id == scan_first[rid]:
+                all_scan_nids = list(scan_carry_groups.get(rid, {}).values()) + list(
+                    scan_y_groups.get(rid, {}).values()
+                )
+                if ancestors is not None and not any(sid in ancestors for sid in all_scan_nids):
+                    continue
+                emit_scan_jvp(
+                    em,
+                    rid,
+                    scan_carry_groups.get(rid, {}),
+                    scan_y_groups.get(rid, {}),
+                    tangents,
+                    run_jvp_sweep,
+                )
+            continue
+
+        if op == TensorOp.STOP_GRADIENT:
             continue
 
         if op in (TensorOp.INPUT, TensorOp.CONST, TensorOp.ENV_ARG, TensorOp.DIM_SIZE):
@@ -355,7 +355,7 @@ def jvp_graph(
         prev = seed_tangents.get(wid)
         seed_tangents[wid] = tan_id if prev is None else em.elem(ScalarOp.ADD, (prev, tan_id))
 
-    tangents = run_jvp_sweep(em, fwd_count, seed_tangents)
+    tangents = run_jvp_sweep(em, fwd_count, seed_tangents, output_ids=output_ids)
 
     tangent_output_ids: list[int] = []
     for oid in output_ids:

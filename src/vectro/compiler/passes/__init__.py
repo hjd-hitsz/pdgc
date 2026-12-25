@@ -5,6 +5,7 @@ from .cse_dce import eliminate_cse_dce, run_cse, run_dce
 from .lower import lower_to_kernel_ir
 from .pipeline import optimize_and_lower, optimize_graph
 from .simplify import simplify_graph
+from .vmap_lift import lift_graph_vmap
 
 __all__ = [
     "Cluster",
@@ -17,4 +18,5 @@ __all__ = [
     "lower_to_kernel_ir",
     "optimize_graph",
     "optimize_and_lower",
+    "lift_graph_vmap",
 ]

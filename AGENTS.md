@@ -17,10 +17,10 @@ Never flatten unrelated modules directly under `src/vectro/`. Maintain the 5-lay
 - `src/vectro/compiler/`: Layer 1 — hybrid-dimension compilation infrastructure:
   - `compiler/ir/`: Immutable typed `tensor_ir.py`, `kernel_ir.py` (including `CSCSparseAccum`), and single-source-of-truth `op_registry.py`.
   - `compiler/autodiff/`: Unified `vjp.py`, `jvp.py`, on-demand `transforms.py`, and `implicit.py`.
-  - `compiler/passes/`: `pipeline.py`, `simplify.py`, `cse_dce.py`, `cluster.py`, `lower.py`, and `sparse_pattern.py`.
+  - `compiler/passes/`: `pipeline.py`, `simplify.py`, `cse_dce.py`, `vmap_lift.py`, `cluster.py`, `lower.py`, and `sparse_pattern.py`.
   - `compiler/runtime/`: `abi.py`, `cache.py`, `parallel.py`, `interpreter.py`, and `llvm/` (`engine.py`, `_simd_emit.py`, `_disk_cache.py`, `_sparse_ldl_emit.py`, `scalar_emit.py`, `kernel_emit.py`, `solver_emit.py`).
 - `src/vectro/frontend/`: Layer 2 — NumPy auto-modeling frontend:
-  - `graph_builder.py`, `ops/` (`elementwise.py`, `indexing.py`, `linalg.py`, `control_flow.py`, `custom.py`), `tracer/` (`dim_inference.py`, `trace.py`), and `api.py`.
+  - `graph_builder.py`, `ops/` (`elementwise.py`, `indexing.py`, `linalg.py`, `control_flow.py`, `scan.py`, `vmap.py`, `custom.py`, `custom_ad.py`), `tracer/` (`dim_inference.py`, `trace.py`), and `api.py`.
 - `src/vectro/solvers/`: Layer 3 — domain-agnostic optimization solver library:
   - `base.py`, `protocol.py`, `line_search/` (`backtracking.py`, `wolfe.py`, `trust_region.py`), `linear/` (`base.py`, `cg.py`, `dense.py`, `sparse.py`), `unconstrained/` (`lbfgs.py`, `bfgs.py`, `newton.py`, `newton_cg.py`, `trust_region_newton.py`, `batched_bfgs.py`), `least_squares/` (`gauss_newton.py`, `lm.py`), `constrained/` (`alm.py`, `sqp.py`).
 - `src/vectro/testing/`: Layer 4 — `gradcheck.py` and `parity.py`.

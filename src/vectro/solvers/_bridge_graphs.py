@@ -68,7 +68,12 @@ def reindex_graph_inputs(graph: TensorGraph, ordered_input_ids: Sequence[int]) -
             new_nodes.append(node)
     if seen != len(ordered_input_ids):
         raise VectroCompileError("Input count mismatch during input reindexing")
-    return TensorGraph(nodes=new_nodes, regions=list(graph.regions))
+    return TensorGraph(
+        nodes=new_nodes,
+        regions=list(graph.regions),
+        custom_ad_regions=list(graph.custom_ad_regions),
+        scan_regions=list(graph.scan_regions),
+    )
 
 
 def reduce_all_to_scalar(em: GraphEmitter, node_id: int) -> int:

@@ -3,6 +3,7 @@ from __future__ import annotations
 from .api import (
     CompiledFunction,
     grad,
+    hessian,
     hvp,
     jacfwd,
     jacrev,
@@ -14,8 +15,11 @@ from .api import (
 from .graph_builder import GraphBuilder, TracedArray
 from .ops.control_flow import cond
 from .ops.custom import custom_op
+from .ops.custom_ad import custom_jvp, custom_vjp, stop_gradient
 from .ops.indexing import logsumexp, scatter_add, scatter_add_2d
 from .ops.linalg import trsm
+from .ops.scan import scan
+from .ops.vmap import VMapFunction, vmap
 from .tracer.dim_inference import DimInference
 from .tracer.trace import trace_function
 
@@ -31,12 +35,19 @@ __all__ = [
     "vjp",
     "jvp",
     "hvp",
+    "hessian",
     "jacrev",
     "jacfwd",
     "cond",
     "scatter_add",
     "scatter_add_2d",
     "custom_op",
+    "custom_vjp",
+    "custom_jvp",
+    "stop_gradient",
     "trsm",
     "logsumexp",
+    "scan",
+    "VMapFunction",
+    "vmap",
 ]

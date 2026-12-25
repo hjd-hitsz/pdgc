@@ -21,17 +21,20 @@ from ..ir.tensor_ir import (
     ConcatInnerPayload,
     CondOutPayload,
     ConstPayload,
+    CustomADOutPayload,
     DimSizePayload,
     ElementwisePayload,
     EnvArgPayload,
     InputPayload,
     ReducePayload,
     ReshapeInnerPayload,
+    ScanOutPayload,
     SliceInnerPayload,
     TensorCondRegion,
     TensorGraph,
     TensorNode,
     TensorOp,
+    TensorScanRegion,
 )
 from ._scalar_eval import apply_elementwise_op, bind_array_input, reduce_identity
 from ._tensor_cond_eval import eval_cond_region
@@ -50,6 +53,8 @@ def eval_tensor_graph_inner(
 ) -> dict[int, np.ndarray]:
     nodes_by_id: dict[int, TensorNode] = {n.id: n for n in graph.nodes}
     regions_by_id: dict[int, TensorCondRegion] = {r.id: r for r in graph.regions}
+    custom_regions_by_id = {r.id: r for r in graph.custom_ad_regions}
+    scans_by_id: dict[int, TensorScanRegion] = {r.id: r for r in graph.scan_regions}
     cond_out_specs_by_region: dict[int, dict[int, tuple[HybridShape, np.dtype]]] = {}
     for n in graph.nodes:
         if n.op is TensorOp.COND_OUT and isinstance(n.payload, CondOutPayload):
@@ -61,6 +66,8 @@ def eval_tensor_graph_inner(
     values: dict[int, np.ndarray] = {}
     cond_cache: dict[int, tuple[np.ndarray, ...]] = {}
     opaque_cache: dict[int, tuple[np.ndarray, ...]] = {}
+    custom_cache: dict[int, tuple[np.ndarray, ...]] = {}
+    scan_cache: dict[int, tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]]] = {}
 
     for node in graph.nodes:
         op = node.op
@@ -192,12 +199,16 @@ def eval_tensor_graph_inner(
                 raise VectroTypeError(
                     f"BATCH_PERMUTE dtype mismatch: {val.dtype} vs {node.dtype}"
                 )
-            b_ndim = arg_node.shape.batch_ndim
-            if sorted(payload.perm) != list(range(b_ndim)):
+            p_ndim = len(payload.perm)
+            if (
+                p_ndim < arg_node.shape.batch_ndim
+                or p_ndim > val.ndim
+                or sorted(payload.perm) != list(range(p_ndim))
+            ):
                 raise VectroShapeError(
-                    f"BATCH_PERMUTE perm {payload.perm} invalid for batch_ndim={b_ndim}"
+                    f"BATCH_PERMUTE perm {payload.perm} invalid for shape {arg_node.shape.dims}"
                 )
-            axes = (*payload.perm, *range(b_ndim, val.ndim))
+            axes = (*payload.perm, *range(p_ndim, val.ndim))
             res = np.transpose(val, axes).copy()
             exp_shape = node.shape.concrete(dim_values)
             if res.shape != exp_shape:
@@ -279,6 +290,28 @@ def eval_tensor_graph_inner(
             TensorOp.SCATTER_ADD_2D,
         ):
             values[node.id] = eval_index_scatter_node(node, values, dim_values)
+        elif op is TensorOp.STOP_GRADIENT:
+            if len(node.args) != 1:
+                raise VectroCompileError("STOP_GRADIENT requires exactly one argument")
+            val = values[node.args[0]]
+            if val.dtype != node.dtype:
+                raise VectroTypeError(f"STOP_GRADIENT dtype mismatch: {val.dtype} vs {node.dtype}")
+            values[node.id] = val
+        elif op is TensorOp.CUSTOM_AD_OUT:
+            assert isinstance(payload, CustomADOutPayload)
+            rid = payload.region_id
+            if rid not in custom_cache:
+                region = custom_regions_by_id[rid]
+                env_vals = [values[iid] for iid in region.input_ids]
+                sub_vals = eval_tensor_graph_inner(
+                    region.primal_graph, dim_values, None, env_vals
+                )
+                custom_cache[rid] = tuple(sub_vals[oid] for oid in region.primal_outs)
+            if payload.slot < 0 or payload.slot >= len(custom_cache[rid]):
+                raise VectroCompileError(
+                    f"CUSTOM_AD_OUT slot {payload.slot} out of range for region {rid}"
+                )
+            values[node.id] = custom_cache[rid][payload.slot]
         elif op is TensorOp.COND_OUT:
             assert isinstance(payload, CondOutPayload)
             rid = payload.region_id
@@ -295,6 +328,38 @@ def eval_tensor_graph_inner(
                     eval_tensor_graph_inner,
                 )
             values[node.id] = cond_cache[rid][payload.slot]
+        elif op is TensorOp.SCAN_OUT:
+            assert isinstance(payload, ScanOutPayload)
+            rid = payload.region_id
+            if rid not in scan_cache:
+                sreg = scans_by_id[rid]
+                t_len = (
+                    dim_values[sreg.length_dim]
+                    if isinstance(sreg.length_dim, SymDim)
+                    else int(sreg.length_dim)
+                )
+                carries = [values[iid].copy() for iid in sreg.init_ids]
+                xs_arrs = [values[xid] for xid in sreg.xs_ids]
+                env_arrs = [values[eid] for eid in sreg.env_ids]
+                y_bufs = [
+                    np.empty(
+                        (t_len, *sreg.body_graph.nodes[yid].shape.concrete(dim_values)),
+                        dtype=sreg.body_graph.nodes[yid].dtype,
+                    )
+                    for yid in sreg.body_y_outs
+                ]
+                for step in range(t_len):
+                    idx = (t_len - 1 - step) if sreg.reverse else step
+                    step_xs = [np.asarray(x[idx]) for x in xs_arrs]
+                    sub_vals = eval_tensor_graph_inner(
+                        sreg.body_graph, dim_values, None, [*carries, *step_xs, *env_arrs]
+                    )
+                    carries = [sub_vals[cid].copy() for cid in sreg.body_carry_outs]
+                    for j, yid in enumerate(sreg.body_y_outs):
+                        y_bufs[j][idx] = sub_vals[yid]
+                scan_cache[rid] = (tuple(carries), tuple(y_bufs))
+            c_outs, y_outs = scan_cache[rid]
+            values[node.id] = c_outs[payload.slot] if payload.is_carry else y_outs[payload.slot]
         elif op is TensorOp.OPAQUE_CALL:
             values[node.id] = eval_opaque_node(node, values, dim_values, opaque_cache)
         else:

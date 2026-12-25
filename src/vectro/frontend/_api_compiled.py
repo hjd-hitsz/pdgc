@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import functools
 import inspect
 import threading
+import types
 import weakref
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -20,6 +22,7 @@ from ._api_compile import (
     unflatten_wrt_outputs,
     validate_tangent_trees,
 )
+from ._api_render import render_single_kernel_output
 from .traced_array import TracedArray
 
 
@@ -215,6 +218,11 @@ class TransformCache:
 
 
 class CompiledFunction:
+    __name__: str
+    __qualname__: str
+    __doc__: str | None
+    __wrapped__: Callable[..., Any]
+
     def __init__(
         self,
         fn: Callable[..., Any],
@@ -226,9 +234,12 @@ class CompiledFunction:
         static_argnums: tuple[int, ...] = (),
         static_argnames: tuple[str, ...] = (),
         backend: str = "llvm",
+        has_aux: bool = False,
     ) -> None:
         if backend not in ("llvm", "interpreter"):
             raise ValueError(f"Unsupported backend: {backend!r}")
+        if has_aux and mode not in ("grad", "value_and_grad"):
+            raise ValueError("has_aux=True is only supported for grad and value_and_grad")
         self.fn = fn
         self.mode = mode
         self.argnums = argnums
@@ -237,9 +248,16 @@ class CompiledFunction:
         self.static_argnums = static_argnums
         self.static_argnames = static_argnames
         self.backend = backend
+        self.has_aux = bool(has_aux)
         self._store = _BucketedEntryCache()
         self.cache: ShapePolyCache[CompiledEntry] = self._store.cache
         self._sig = inspect.signature(fn)
+        functools.update_wrapper(self, fn, updated=())
+
+    def __get__(self, obj: Any, objtype: Any = None) -> Any:
+        if obj is None:
+            return self
+        return types.MethodType(self, obj)
 
     @property
     def compile_count(self) -> int:
@@ -301,6 +319,7 @@ class CompiledFunction:
                 static_argnums=self.static_argnums,
                 static_argnames=self.static_argnames,
                 backend=self.backend,
+                has_aux=self.has_aux,
             )
             return entry.cache_key, entry
 
@@ -320,28 +339,16 @@ class CompiledFunction:
             )
 
         entry, all_inputs, dims = self._resolve_and_prepare(args, kwargs)
-        if entry.mode == "jit":
-            outs = entry.kernels[0].call(all_inputs, dims)
-            return tree_unflatten(entry.program.out_treedef, outs)
-        if entry.mode == "grad":
-            outs = entry.kernels[0].call(all_inputs, dims)
-            return unflatten_wrt_outputs(outs, entry.wrt_arg_trees, entry.argnums_is_int)
-        if entry.mode == "value_and_grad":
-            outs = entry.kernels[0].call(all_inputs, dims)
-            val = tree_unflatten(entry.program.out_treedef, (outs[0],))
-            grads = unflatten_wrt_outputs(outs[1:], entry.wrt_arg_trees, entry.argnums_is_int)
-            return val, grads
-        if entry.mode == "hvp":
-            outs = entry.kernels[0].call(all_inputs, dims)
-            return unflatten_wrt_outputs(outs, entry.wrt_arg_trees, entry.argnums_is_int)
-
-        per_out = [
-            unflatten_wrt_outputs(
-                kern.call(all_inputs, dims), entry.wrt_arg_trees, entry.argnums_is_int
-            )
-            for kern in entry.kernels
-        ]
-        return tree_unflatten(entry.program.out_treedef, per_out)
+        if entry.mode in ("jacrev", "jacfwd"):
+            per_out = [
+                unflatten_wrt_outputs(
+                    kern.call(all_inputs, dims), entry.wrt_arg_trees, entry.argnums_is_int
+                )
+                for kern in entry.kernels
+            ]
+            return tree_unflatten(entry.program.out_treedef, per_out)
+        outs = entry.kernels[0].call(all_inputs, dims)
+        return render_single_kernel_output(entry, outs)
 
 
 __all__ = ["CompiledFunction", "TransformCache"]

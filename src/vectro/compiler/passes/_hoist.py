@@ -15,12 +15,14 @@ from ..ir.tensor_ir import (
     GatherWindowPayload,
     ReducePayload,
     ReshapeInnerPayload,
+    ScanOutPayload,
     ScatterAddWindowPayload,
     SliceInnerPayload,
     TensorCondRegion,
     TensorGraph,
     TensorNode,
     TensorOp,
+    TensorScanRegion,
 )
 from ._stencil_match import extract_base_and_offset, match_stencil_root, uniform_const
 
@@ -30,6 +32,10 @@ def _compute_needed_full_batch(graph: TensorGraph, output_ids: Sequence[int]) ->
     for reg in graph.regions:
         needed.add(reg.pred_id)
         needed.update(reg.env_ids)
+    for sreg in graph.scan_regions:
+        needed.update(sreg.init_ids)
+        needed.update(sreg.xs_ids)
+        needed.update(sreg.env_ids)
     stack = list(needed)
     while stack:
         nid = stack.pop()
@@ -54,11 +60,14 @@ def hoist_and_recognize_stencils(
     needed_full = _compute_needed_full_batch(graph, output_ids)
     new_nodes: list[TensorNode] = []
     new_regions: list[TensorCondRegion] = []
+    new_scans: list[TensorScanRegion] = []
     id_map: dict[int, int] = {}
     region_map: dict[int, int] = {}
+    scan_map: dict[int, int] = {}
     needed_full_new: set[int] = set()
     hoist_memo: dict[tuple[Any, ...], int] = {}
     regions_by_id = {reg.id: reg for reg in graph.regions}
+    scans_by_id = {reg.id: reg for reg in graph.scan_regions}
 
     def emit(
         op: TensorOp,
@@ -248,7 +257,37 @@ def hoist_and_recognize_stencils(
         remapped = tuple(id_map[a] for a in node.args)
         new_id: int | None = None
 
-        if node.op == TensorOp.COND_OUT:
+        if node.op == TensorOp.SCAN_OUT:
+            assert isinstance(node.payload, ScanOutPayload)
+            rid = node.payload.region_id
+            if rid not in scan_map:
+                old_s = scans_by_id[rid]
+                all_o = (*old_s.body_carry_outs, *old_s.body_y_outs)
+                bg, bo = hoist_and_recognize_stencils(old_s.body_graph, all_o)
+                n_c = len(old_s.body_carry_outs)
+                new_srid = len(new_scans)
+                new_scans.append(
+                    TensorScanRegion(
+                        new_srid,
+                        old_s.length_dim,
+                        old_s.reverse,
+                        tuple(id_map[i] for i in old_s.init_ids),
+                        tuple(id_map[x] for x in old_s.xs_ids),
+                        tuple(id_map[e] for e in old_s.env_ids),
+                        bg,
+                        bo[:n_c],
+                        bo[n_c:],
+                    )
+                )
+                scan_map[rid] = new_srid
+            new_id = emit(
+                TensorOp.SCAN_OUT,
+                (),
+                node.shape,
+                node.dtype,
+                ScanOutPayload(scan_map[rid], node.payload.is_carry, node.payload.slot),
+            )
+        elif node.op == TensorOp.COND_OUT:
             assert isinstance(node.payload, CondOutPayload)
             rid = node.payload.region_id
             if rid not in region_map:
@@ -340,7 +379,7 @@ def hoist_and_recognize_stencils(
         if node.id in needed_full:
             needed_full_new.add(new_id)
 
-    return TensorGraph(nodes=new_nodes, regions=new_regions), tuple(
+    return TensorGraph(nodes=new_nodes, regions=new_regions, scan_regions=new_scans), tuple(
         id_map[oid] for oid in output_ids
     )
 

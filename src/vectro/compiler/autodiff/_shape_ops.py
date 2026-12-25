@@ -9,12 +9,16 @@ from ...typing.dtypes import is_float_dtype
 from ...typing.shapes import HybridShape, SymDim
 from ..ir.tensor_ir import (
     CondOutPayload,
+    CustomADOutPayload,
     ElementwisePayload,
     ReducePayload,
     ScalarOp,
+    ScanOutPayload,
     TensorCondRegion,
+    TensorCustomADRegion,
     TensorGraph,
     TensorOp,
+    TensorScanRegion,
 )
 from ._graph_ops import GraphEmitter
 
@@ -32,7 +36,45 @@ def clone_tensor_graph(graph: TensorGraph) -> TensorGraph:
         )
         for region in graph.regions
     ]
-    return TensorGraph(nodes=list(graph.nodes), regions=regions)
+    custom_regions = [
+        TensorCustomADRegion(
+            id=region.id,
+            kind=region.kind,
+            name=region.name,
+            input_ids=region.input_ids,
+            primal_graph=clone_tensor_graph(region.primal_graph),
+            primal_outs=region.primal_outs,
+            fwd_graph=None if region.fwd_graph is None else clone_tensor_graph(region.fwd_graph),
+            fwd_primal_outs=region.fwd_primal_outs,
+            fwd_res_outs=region.fwd_res_outs,
+            bwd_graph=None if region.bwd_graph is None else clone_tensor_graph(region.bwd_graph),
+            bwd_outs=region.bwd_outs,
+            jvp_graph=None if region.jvp_graph is None else clone_tensor_graph(region.jvp_graph),
+            jvp_primal_outs=region.jvp_primal_outs,
+            jvp_tan_outs=region.jvp_tan_outs,
+        )
+        for region in graph.custom_ad_regions
+    ]
+    scan_regions = [
+        TensorScanRegion(
+            id=region.id,
+            length_dim=region.length_dim,
+            reverse=region.reverse,
+            init_ids=region.init_ids,
+            xs_ids=region.xs_ids,
+            env_ids=region.env_ids,
+            body_graph=clone_tensor_graph(region.body_graph),
+            body_carry_outs=region.body_carry_outs,
+            body_y_outs=region.body_y_outs,
+        )
+        for region in graph.scan_regions
+    ]
+    return TensorGraph(
+        nodes=list(graph.nodes),
+        regions=regions,
+        custom_ad_regions=custom_regions,
+        scan_regions=scan_regions,
+    )
 
 
 def compute_active_nodes(
@@ -43,11 +85,31 @@ def compute_active_nodes(
     limit = len(graph.nodes) if node_count is None else node_count
     active: set[int] = set(seed_ids)
     region_by_id = {region.id: region for region in graph.regions}
+    custom_by_id = {region.id: region for region in graph.custom_ad_regions}
+    scan_by_id = {region.id: region for region in graph.scan_regions}
     for idx in range(limit):
         node = graph.nodes[idx]
         if node.id in active or not is_float_dtype(node.dtype):
             continue
-        if node.op == TensorOp.COND_OUT:
+        if node.op == TensorOp.STOP_GRADIENT:
+            continue
+        if node.op == TensorOp.SCAN_OUT:
+            payload = node.payload
+            assert isinstance(payload, ScanOutPayload)
+            region = scan_by_id[payload.region_id]
+            if (
+                any(iid in active for iid in region.init_ids)
+                or any(xid in active for xid in region.xs_ids)
+                or any(eid in active for eid in region.env_ids)
+            ):
+                active.add(node.id)
+        elif node.op == TensorOp.CUSTOM_AD_OUT:
+            payload = node.payload
+            assert isinstance(payload, CustomADOutPayload)
+            region = custom_by_id[payload.region_id]
+            if any(iid in active for iid in region.input_ids):
+                active.add(node.id)
+        elif node.op == TensorOp.COND_OUT:
             payload = node.payload
             assert isinstance(payload, CondOutPayload)
             region = region_by_id[payload.region_id]
@@ -176,8 +238,23 @@ def expand_reduced(
     return em.batch_permute(bcast_id, perm)
 
 
+def basis_node(
+    em: GraphEmitter,
+    shape: HybridShape,
+    dtype: np.dtype,
+    flat_index: int,
+) -> int:
+    inner = shape.inner_shape
+    size = shape.inner_size
+    arr = np.zeros(size, dtype=dtype)
+    arr[flat_index] = np.asarray(1.0, dtype=dtype)
+    static_basis = em.const_value(arr.reshape(inner), HybridShape(inner), dtype)
+    return em.broadcast(static_basis, shape)
+
+
 __all__ = [
     "clone_tensor_graph",
+    "basis_node",
     "compute_active_nodes",
     "transpose_last2",
     "reduce_to_shape",

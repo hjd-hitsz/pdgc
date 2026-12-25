@@ -6,15 +6,21 @@ from ...exceptions import VectroUnsupportedOpError
 from ..ir.tensor_ir import (
     BatchPermutePayload,
     CondOutPayload,
+    CustomADOutPayload,
     ElementwisePayload,
-    EnvArgPayload,
     GatherWindowPayload,
     OpaqueCallPayload,
     ReducePayload,
     ScalarOp,
+    ScanOutPayload,
     ScatterAddWindowPayload,
     TensorGraph,
     TensorOp,
+)
+from ._custom_ad import (
+    _accumulate,
+    emit_custom_jvp_vjp,
+    emit_custom_vjp_vjp,
 )
 from ._graph_ops import GraphEmitter
 from ._linalg_vjp import (
@@ -24,6 +30,7 @@ from ._linalg_vjp import (
     emit_trsm_vjp,
 )
 from ._scalar_vjp import emit_scalar_vjp
+from ._scan_ad import emit_scan_vjp
 from ._shape_ops import clone_tensor_graph, compute_active_nodes, expand_reduced, reduce_to_shape
 from ._structural_ad import (
     emit_concat_inner_vjp,
@@ -32,6 +39,7 @@ from ._structural_ad import (
     emit_scatter_2d_values_vjp,
     emit_slice_inner_vjp,
 )
+from ._vjp_cond import emit_cond_vjp
 
 
 @dataclass(frozen=True)
@@ -40,93 +48,6 @@ class VJPResult:
     output_ids: tuple[int, ...]
     cotangent_input_ids: tuple[int, ...]
     grad_output_ids: tuple[int, ...]
-
-
-def _accumulate(
-    em: GraphEmitter,
-    cotangents: dict[int, int],
-    target_id: int,
-    contrib: int | None,
-) -> None:
-    if contrib is None:
-        return
-    prev = cotangents.get(target_id)
-    if prev is None:
-        cotangents[target_id] = contrib
-    else:
-        cotangents[target_id] = em.elem(ScalarOp.ADD, (prev, contrib))
-
-
-def _emit_cond_vjp(
-    em: GraphEmitter,
-    region_id: int,
-    slot_nodes: dict[int, int],
-    cotangents: dict[int, int],
-    active: set[int],
-) -> None:
-    region = em.graph.regions[region_id]
-    active_env_slots = [k for k, eid in enumerate(region.env_ids) if eid in active]
-    if not active_env_slots:
-        return
-    num_outs = len(region.true_outs)
-    cot_pairs: list[tuple[int, int]] = []
-    for s in range(num_outs):
-        if s in slot_nodes and slot_nodes[s] in cotangents:
-            cot_pairs.append((s, cotangents[slot_nodes[s]]))
-    if not cot_pairs:
-        return
-    bwd_env_ids = region.env_ids + tuple(cid for _, cid in cot_pairs)
-    cot_slots = [s for s, _ in cot_pairs]
-    base_env_count = len(region.env_ids)
-    branch_results: list[tuple[TensorGraph, tuple[int, ...]]] = []
-    for branch_graph, branch_outs in (
-        (region.true_graph, region.true_outs),
-        (region.false_graph, region.false_outs),
-    ):
-        cloned = clone_tensor_graph(branch_graph)
-        branch_fwd_count = len(cloned.nodes)
-        b_em = GraphEmitter(cloned)
-        env_nodes_by_slot: dict[int, list[int]] = {}
-        for idx in range(branch_fwd_count):
-            b_node = cloned.nodes[idx]
-            if b_node.op == TensorOp.ENV_ARG:
-                assert isinstance(b_node.payload, EnvArgPayload)
-                env_nodes_by_slot.setdefault(b_node.payload.slot, []).append(b_node.id)
-        branch_wrt = {nid for k in active_env_slots for nid in env_nodes_by_slot.get(k, ())}
-        branch_seeds: dict[int, int] = {}
-        for cot_idx, slot in enumerate(cot_slots):
-            out_id = branch_outs[slot]
-            out_node = b_em.node(out_id)
-            cot_env = b_em.add_env_arg(base_env_count + cot_idx, out_node.shape, out_node.dtype)
-            if out_id in branch_seeds:
-                branch_seeds[out_id] = b_em.elem(ScalarOp.ADD, (branch_seeds[out_id], cot_env))
-            else:
-                branch_seeds[out_id] = cot_env
-        branch_cots = run_vjp_sweep(b_em, branch_fwd_count, branch_seeds, branch_wrt)
-        bwd_outs: list[int] = []
-        for k in active_env_slots:
-            acc: int | None = None
-            for nid in env_nodes_by_slot.get(k, ()):
-                g_id = branch_cots.get(nid)
-                if g_id is not None:
-                    acc = g_id if acc is None else b_em.elem(ScalarOp.ADD, (acc, g_id))
-            if acc is None:
-                outer_env = em.node(region.env_ids[k])
-                acc = b_em.const_fill(0.0, outer_env.shape, outer_env.dtype)
-            bwd_outs.append(acc)
-        branch_results.append((cloned, tuple(bwd_outs)))
-    new_reg_id = em.add_region(
-        pred_id=region.pred_id,
-        env_ids=bwd_env_ids,
-        true_graph=branch_results[0][0],
-        false_graph=branch_results[1][0],
-        true_outs=branch_results[0][1],
-        false_outs=branch_results[1][1],
-    )
-    for out_idx, k in enumerate(active_env_slots):
-        outer_env = em.node(region.env_ids[k])
-        d_env = em.add_cond_out(new_reg_id, out_idx, outer_env.shape, outer_env.dtype)
-        _accumulate(em, cotangents, region.env_ids[k], d_env)
 
 
 def run_vjp_sweep(
@@ -140,6 +61,9 @@ def run_vjp_sweep(
 
     cond_groups: dict[int, dict[int, int]] = {}
     opaque_groups: dict[int, dict[int, int]] = {}
+    custom_groups: dict[int, dict[int, int]] = {}
+    scan_carry_groups: dict[int, dict[int, int]] = {}
+    scan_y_groups: dict[int, dict[int, int]] = {}
     for idx in range(fwd_count):
         node = em.graph.nodes[idx]
         if node.op == TensorOp.COND_OUT:
@@ -148,8 +72,28 @@ def run_vjp_sweep(
         elif node.op == TensorOp.OPAQUE_CALL:
             assert isinstance(node.payload, OpaqueCallPayload)
             opaque_groups.setdefault(node.payload.call_id, {})[node.payload.out_slot] = node.id
+        elif node.op == TensorOp.CUSTOM_AD_OUT:
+            assert isinstance(node.payload, CustomADOutPayload)
+            custom_groups.setdefault(node.payload.region_id, {})[node.payload.slot] = node.id
+        elif node.op == TensorOp.SCAN_OUT:
+            assert isinstance(node.payload, ScanOutPayload)
+            if node.payload.is_carry:
+                scan_carry_groups.setdefault(node.payload.region_id, {})[node.payload.slot] = (
+                    node.id
+                )
+            else:
+                scan_y_groups.setdefault(node.payload.region_id, {})[node.payload.slot] = node.id
     cond_trigger = {rid: min(slots.values()) for rid, slots in cond_groups.items()}
     opaque_trigger = {cid: min(slots.values()) for cid, slots in opaque_groups.items()}
+    custom_trigger = {rid: min(slots.values()) for rid, slots in custom_groups.items()}
+    scan_rids = set(scan_carry_groups) | set(scan_y_groups)
+    scan_trigger = {
+        rid: min(
+            list(scan_carry_groups.get(rid, {}).values())
+            + list(scan_y_groups.get(rid, {}).values())
+        )
+        for rid in scan_rids
+    }
 
     for node_id in range(fwd_count - 1, -1, -1):
         node = em.graph.nodes[node_id]
@@ -159,7 +103,7 @@ def run_vjp_sweep(
             assert isinstance(node.payload, CondOutPayload)
             rid = node.payload.region_id
             if node_id == cond_trigger[rid]:
-                _emit_cond_vjp(em, rid, cond_groups[rid], cotangents, active)
+                emit_cond_vjp(em, rid, cond_groups[rid], cotangents, active, run_vjp_sweep)
             continue
 
         if op == TensorOp.OPAQUE_CALL:
@@ -169,6 +113,41 @@ def run_vjp_sweep(
                 contribs = emit_opaque_vjp(em, opaque_groups[cid], cotangents, active)
                 for target_id, contrib in contribs:
                     _accumulate(em, cotangents, target_id, contrib)
+            continue
+
+        if op == TensorOp.CUSTOM_AD_OUT:
+            assert isinstance(node.payload, CustomADOutPayload)
+            rid = node.payload.region_id
+            if node_id == custom_trigger[rid]:
+                region = em.graph.custom_ad_regions[rid]
+                if region.kind == "custom_vjp":
+                    emit_custom_vjp_vjp(em, rid, custom_groups[rid], cotangents, active)
+                elif region.kind == "custom_jvp":
+                    emit_custom_jvp_vjp(
+                        em, rid, custom_groups[rid], cotangents, active, run_vjp_sweep
+                    )
+                else:
+                    raise VectroUnsupportedOpError(
+                        f"Unsupported custom AD region kind: {region.kind!r}"
+                    )
+            continue
+
+        if op == TensorOp.SCAN_OUT:
+            assert isinstance(node.payload, ScanOutPayload)
+            rid = node.payload.region_id
+            if node_id == scan_trigger[rid]:
+                emit_scan_vjp(
+                    em,
+                    rid,
+                    scan_carry_groups.get(rid, {}),
+                    scan_y_groups.get(rid, {}),
+                    cotangents,
+                    active,
+                    run_vjp_sweep,
+                )
+            continue
+
+        if op == TensorOp.STOP_GRADIENT:
             continue
 
         dy = cotangents.get(node_id)

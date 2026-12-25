@@ -197,7 +197,23 @@ class BatchLoop:
     parallelizable: bool = False
 
 
-KernelStage = BatchLoop | SmallLinalgStage | BatchPermuteStage
+@dataclass(frozen=True)
+class ScanStage:
+    id: int
+    length_dim: int | SymDim
+    reverse: bool
+    init_bufs: tuple[str, ...]
+    xs_bufs: tuple[str, ...]
+    env_bufs: tuple[str, ...]
+    carry_out_bufs: tuple[str, ...]
+    carry_tmp_bufs: tuple[str, ...]
+    y_out_bufs: tuple[str, ...]
+    body_ws_start_buf: str | None
+    body_ws_bufs: tuple[str, ...]
+    body_kernel: KernelIR
+
+
+KernelStage = BatchLoop | SmallLinalgStage | BatchPermuteStage | ScanStage
 
 
 @dataclass(frozen=True)
@@ -325,6 +341,7 @@ __all__ = [
     "SmallLinalgKind",
     "SmallLinalgStage",
     "BatchPermuteStage",
+    "ScanStage",
     "BatchLoop",
     "KernelStage",
     "BufferSpec",

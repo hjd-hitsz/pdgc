@@ -8,11 +8,11 @@
 
 ## Why vectro?
 
-- **100% Native NumPy Auto-Modeling & AD**: Pass plain NumPy functions directly to `vt.jit`, `vt.value_and_grad`, `vt.hvp`, `vt.jacrev`, or generic solvers (`vt.LBFGS`, `vt.LBFGSB`, `vt.BFGS`, `vt.BatchedBFGS`, `vt.DenseNewton`, `vt.BatchedNewton`, `vt.NewtonCG`, `vt.TrustRegionNewtonCG`, `vt.GaussNewton`, `vt.LevenbergMarquardt`, `vt.AugmentedLagrangian`, `vt.SQP`).
-- **Shape-Polymorphic Hybrid-Dimension JIT**: Separates dynamic batch axes (`S`, `N`, `T`, `B`, `E`, `V`) from static local dimensions (`2/3/4/6/6x6` up to `32x32+`). Compile once via `llvmlite`; run with `B = 0, 1, 64, 2048` with zero recompilation and zero-cost `B == 0` empty-channel skipping.
-- **Single-Module Native Solver Fusion**: 11 primary solvers fuse Oracle evaluation, AD, linear algebra (including in-module LLVM QDLDL for sparse normal equations), and solver outer loops into a single `llvmlite` LLVM module (`execution_mode="native_fused"`, `ffi_calls=1` single-threaded, `python_callbacks=0`).
+- **100% Native NumPy Auto-Modeling & AD**: Pass plain NumPy functions directly to `@vt.jit`, `vt.vmap`, `vt.scan`, `vt.grad`, `vt.value_and_grad` (`has_aux=True`), `vt.hvp`, `vt.hessian`, `vt.jacrev`, `vt.jacfwd`, or generic solvers (`vt.LBFGS`, `vt.LBFGSB`, `vt.BFGS`, `vt.BatchedBFGS`, `vt.DenseNewton`, `vt.BatchedNewton`, `vt.NewtonCG`, `vt.TrustRegionNewtonCG`, `vt.GaussNewton`, `vt.LevenbergMarquardt`, `vt.AugmentedLagrangian`, `vt.SQP`) with direct option kwargs (`max_iter`, `tol`, `gtol`, `xtol`, `ftol`, `backend`).
+- **Shape-Polymorphic Hybrid-Dimension JIT**: Separates dynamic batch/horizon axes (`S`, `N`, `T`, `B`, `E`, `V`) from static local dimensions (`2/3/4/6/6x6` up to `32x32+`). Compile once via `llvmlite`; run `vt.jit`, `vt.vmap`, and `vt.scan` across `B / T = 0, 1, 64, 2048` with zero recompilation and zero-cost empty-channel skipping.
+- **Single-Module Native Solver Fusion**: 11 primary solvers fuse Oracle evaluation, AD (including reverse-scan BPTT), linear algebra (including in-module LLVM QDLDL for sparse normal equations), and solver outer loops into a single `llvmlite` LLVM module (`execution_mode="native_fused"`, `ffi_calls=1` single-threaded, `python_callbacks=0`).
 - **GIL-Free Multithreading & Explicit SIMD**: Compiled kernels execute through `ctypes.CFUNCTYPE` (releasing Python's GIL), emit vector intrinsics when `enable_simd=True` without `-ffast-math`, and dispatch disjoint batch chunks across a persistent worker pool.
-- **Branch-Safe & Implicit-Ready**: Short-circuiting `vt.cond` (zero `0.0 * NaN` gradient leakage) and `@vt.custom_op` (`@op.vjp` + `@op.jvp`) plus KKT implicit differentiation.
+- **Branch-Safe, Loop-Fused & Custom-AD Ready**: Short-circuiting `vt.cond` (zero `0.0 * NaN` gradient leakage), dynamic-horizon `vt.scan` (inlined LLVM loops + BPTT + automatic closure capture), `vt.stop_gradient`, pure-NumPy `@vt.custom_vjp` / `@vt.custom_jvp`, C/Python `@vt.custom_op`, and KKT implicit differentiation.
 - **Pure PyPI Cross-Platform Install**: Depends only on `numpy>=1.24`, `scipy>=1.11`, and `llvmlite>=0.42` — no local C/C++ compiler, Eigen, SuiteSparse, or system LLVM required.
 
 ## Quickstart
@@ -146,7 +146,7 @@ uv run pytest -v
 
 - `vectro.typing`: `SymDim`, `HybridShape`, `DimExpr`, strict dtypes (`numpy>=1.24`), and `PyTree` / `FlatLayout`.
 - `vectro.compiler`: Immutable two-level IR (`TensorGraph` / `KernelIR`), unified `vjp`/`jvp`/`hvp`/implicit AD, structure-aware passes, NumPy reference interpreter, and `llvmlite` LLVM backend.
-- `vectro.frontend`: NumPy NEP-18 graph builder, usage-guided hybrid-dimension tracer, `cond`, `@custom_op`, and functional AD/JIT wrappers.
+- `vectro.frontend`: NumPy NEP-18 graph builder, usage-guided hybrid-dimension tracer, `cond`, `scan`, `vmap`, `stop_gradient`, `@custom_vjp`, `@custom_jvp`, `@custom_op`, and functional AD/JIT wrappers.
 - `vectro.solvers`: Modular line search, pluggable linear solvers (dense, CG, sparse QDLDL), unconstrained/box (`LBFGS`, `LBFGSB`, `BFGS`, `BatchedBFGS`, `DenseNewton`, `BatchedNewton`, `NewtonCG`, `TrustRegionNewtonCG`), nonlinear least squares (`GaussNewton`, `LevenbergMarquardt`), and constrained (`AugmentedLagrangian`, `SQP`) solvers.
 - `vectro.testing`: Finite-difference gradcheck and interpreter/LLVM parity utilities.
 
