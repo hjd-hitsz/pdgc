@@ -311,7 +311,11 @@ def emit_alm_module(
     b.branch(um_c)
 
     b.position_at_end(um_d)
-    slow = b.fcmp_ordered(">", iv_v, b.fmul(llvm_const(dtype, 0.25), b.load(prev_viol_a)))
+    not_feas = b.fcmp_ordered(">", iv_v, ctol)
+    slow = b.and_(
+        not_feas,
+        b.fcmp_ordered(">", iv_v, b.fmul(llvm_const(dtype, 0.25), b.load(prev_viol_a))),
+    )
     rho_nxt = b.call(min_fn, [b.fmul(rho_v, rho_sc), rho_mx])
     b.store(b.select(slow, rho_nxt, rho_v), rho_slot)
     b.store(iv_v, prev_viol_a)

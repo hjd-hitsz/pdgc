@@ -309,7 +309,11 @@ class AugmentedLagrangian(Solver):
                 status = SolverStatus.CONVERGED
                 break
 
-            if k > 0 and scaled_viol > self.violation_ratio * prev_scaled_viol:
+            if (
+                k > 0
+                and scaled_viol > ctol
+                and scaled_viol > self.violation_ratio * prev_scaled_viol
+            ):
                 rho = min(rho * self.rho_scale, self.max_rho)
             prev_scaled_viol = scaled_viol
             inner_tol = max(gtol, inner_tol * 0.25)
