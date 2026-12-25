@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from functools import wraps
 from typing import Any
 
 import numpy as np
 
+from ...typing.pytree import tree_flatten
 from ...typing.shapes import SymDim
 from ..base import Solver, SolverOptions, SolverResult, SolverStatus
 from ..unconstrained.oracle import (
@@ -23,8 +25,9 @@ from .qp import DefaultQPSubsolver, QPResult, QPSubproblem, QPSubsolver
 class SQP(Solver):
     def __init__(
         self,
-        fun: Callable[..., Any],
+        fun: Callable[..., Any] | None = None,
         *,
+        residual_fun: Callable[..., Any] | None = None,
         eq_fun: Callable[..., Any] | None = None,
         ineq_fun: Callable[..., Any] | None = None,
         bounds: tuple[Any, Any] | None = None,
@@ -41,6 +44,9 @@ class SQP(Solver):
         ineq_jac_fun: Callable[..., Any] | None = None,
         hess_fun: Callable[..., Any] | None = None,
         qp_subsolver: QPSubsolver | None = None,
+        qp_max_outer: int = 50,
+        qp_max_inner: int = 40,
+        qp_tol: float | None = None,
         constraint_tol: float | None = None,
         merit_eta: float = 1e-4,
         merit_tau: float = 0.5,
@@ -52,20 +58,30 @@ class SQP(Solver):
         static_argnums: Sequence[int] = (),
         static_argnames: Sequence[str] = (),
     ) -> None:
+        if fun is None and residual_fun is None:
+            raise ValueError("SQP requires 'fun' or 'residual_fun'")
+        if fun is None:
+            assert residual_fun is not None
+            res_cb = residual_fun
+
+            @wraps(res_cb)
+            def _res_obj(p: Any, *a: Any) -> Any:
+                leaves, _ = tree_flatten(res_cb(p, *a))
+                total: Any = 0.0
+                for lf in leaves:
+                    arr = np.asarray(lf) if not hasattr(lf, "__array_ufunc__") else lf
+                    total = total + 0.5 * np.sum(arr * arr)
+                return total
+
+            obj_fn: Callable[..., Any] = _res_obj
+        else:
+            obj_fn = fun
         super().__init__(
-            fun,
-            options=options,
-            max_iter=max_iter,
-            tol=tol,
-            gtol=gtol,
-            xtol=xtol,
-            ftol=ftol,
-            backend=backend,
-            argnums=argnums,
-            dynamic_axes=normalize_dynamic_axes(dynamic_axes),
-            static_argnums=static_argnums,
-            static_argnames=static_argnames,
+            obj_fn, options=options, max_iter=max_iter, tol=tol, gtol=gtol, xtol=xtol, ftol=ftol,
+            backend=backend, argnums=argnums, dynamic_axes=normalize_dynamic_axes(dynamic_axes),
+            static_argnums=static_argnums, static_argnames=static_argnames,
         )
+        self.residual_fun = residual_fun
         self.eq_fun = eq_fun
         self.ineq_fun = ineq_fun
         self.bounds = bounds
@@ -74,9 +90,13 @@ class SQP(Solver):
         self.eq_jac_fun = eq_jac_fun
         self.ineq_jac_fun = ineq_jac_fun
         self.hess_fun = hess_fun
+        self._custom_qp_subsolver = qp_subsolver is not None
         self.qp_subsolver: QPSubsolver = (
             DefaultQPSubsolver() if qp_subsolver is None else qp_subsolver
         )
+        self.qp_max_outer = int(qp_max_outer)
+        self.qp_max_inner = int(qp_max_inner)
+        self.qp_tol = qp_tol
         self.constraint_tol = constraint_tol
         self.merit_eta = float(merit_eta)
         self.merit_tau = float(merit_tau)
@@ -87,6 +107,7 @@ class SQP(Solver):
     def compile(self, init_params: Any, *args: Any) -> SolverPlan:
         use_default = (
             self.oracle_compiler is None
+            and self.argnums == 0
             and self.grad_fun is None
             and self.value_and_grad_fun is None
             and self.eq_jac_fun is None
@@ -94,21 +115,21 @@ class SQP(Solver):
             and self.hess_fun is None
         )
         return build_solver_plan(
-            solver_name="sqp",
-            fun=self.fun,
-            init_params=init_params,
-            args=args,
-            options=self.options,
-            cache=self.cache,
-            dynamic_axes=self.dynamic_axes,
-            static_argnums=self.static_argnums,
-            static_argnames=self.static_argnames,
-            required_oracles=("f", "fg", "eq", "ineq"),
-            oracle_compiler=self.oracle_compiler,
-            has_bounds=self.bounds is not None,
-            eq_fun=self.eq_fun,
-            ineq_fun=self.ineq_fun,
+            solver_name="sqp", fun=self.fun, init_params=init_params, args=args,
+            options=self.options, cache=self.cache, dynamic_axes=self.dynamic_axes,
+            static_argnums=self.static_argnums, static_argnames=self.static_argnames,
+            required_oracles=("f", "fg", "eq", "ineq"), oracle_compiler=self.oracle_compiler,
+            has_bounds=self.bounds is not None, eq_fun=self.eq_fun, ineq_fun=self.ineq_fun,
+            extra_key=(self._custom_qp_subsolver, self.residual_fun is not None),
             use_default_compiler=use_default,
+            solver_config={
+                "residual_fun": self.residual_fun,
+                "has_custom_qp_subsolver": self._custom_qp_subsolver,
+                "constraint_tol": self.constraint_tol, "merit_eta": self.merit_eta,
+                "merit_tau": self.merit_tau, "merit_rho": self.merit_rho,
+                "max_ls_iter": self.max_ls_iter, "qp_max_outer": self.qp_max_outer,
+                "qp_max_inner": self.qp_max_inner, "qp_tol": self.qp_tol,
+            },
             compile_lock=self._compile_lock,
         )
 
@@ -124,19 +145,10 @@ class SQP(Solver):
             return native
 
         oracle = ConstraintOracle(
-            plan,
-            self.fun,
-            args,
-            extra_arrays,
-            dim_values,
-            argnums=self.argnums,
-            grad_fun=self.grad_fun,
-            value_and_grad_fun=self.value_and_grad_fun,
-            hess_fun=self.hess_fun,
-            eq_fun=self.eq_fun,
-            ineq_fun=self.ineq_fun,
-            eq_jac_fun=self.eq_jac_fun,
-            ineq_jac_fun=self.ineq_jac_fun,
+            plan, self.fun, args, extra_arrays, dim_values, argnums=self.argnums,
+            grad_fun=self.grad_fun, value_and_grad_fun=self.value_and_grad_fun,
+            hess_fun=self.hess_fun, eq_fun=self.eq_fun, ineq_fun=self.ineq_fun,
+            eq_jac_fun=self.eq_jac_fun, ineq_jac_fun=self.ineq_jac_fun,
         )
         if bounds_flat is not None:
             x = np.minimum(np.maximum(x, bounds_flat[0]), bounds_flat[1])
@@ -189,14 +201,8 @@ class SQP(Solver):
             if m_ineq > 0:
                 lag_grad = lag_grad + j_ineq.T @ lam_ineq
             if bounds_flat is not None:
-                grad_norm = float(
-                    np.max(
-                        np.abs(
-                            x
-                            - np.minimum(np.maximum(x - lag_grad, bounds_flat[0]), bounds_flat[1])
-                        )
-                    )
-                )
+                px = np.minimum(np.maximum(x - lag_grad, bounds_flat[0]), bounds_flat[1])
+                grad_norm = float(np.max(np.abs(x - px)))
             else:
                 grad_norm = float(np.max(np.abs(lag_grad)))
             comp_err = float(np.max(np.abs(lam_ineq * c_val))) if m_ineq > 0 else 0.0
@@ -239,16 +245,8 @@ class SQP(Solver):
                 if m_ineq > 0:
                     lag_grad = lag_grad + j_ineq.T @ lam_ineq
                 if bounds_flat is not None:
-                    grad_norm = float(
-                        np.max(
-                            np.abs(
-                                x
-                                - np.minimum(
-                                    np.maximum(x - lag_grad, bounds_flat[0]), bounds_flat[1]
-                                )
-                            )
-                        )
-                    )
+                    px = np.minimum(np.maximum(x - lag_grad, bounds_flat[0]), bounds_flat[1])
+                    grad_norm = float(np.max(np.abs(x - px)))
                 else:
                     grad_norm = float(np.max(np.abs(lag_grad)))
                 status = SolverStatus.CONVERGED
@@ -352,13 +350,8 @@ class SQP(Solver):
         if m_ineq > 0:
             lag_grad = lag_grad + j_ineq.T @ lam_ineq
         if bounds_flat is not None:
-            grad_norm = float(
-                np.max(
-                    np.abs(
-                        x - np.minimum(np.maximum(x - lag_grad, bounds_flat[0]), bounds_flat[1])
-                    )
-                )
-            )
+            px = np.minimum(np.maximum(x - lag_grad, bounds_flat[0]), bounds_flat[1])
+            grad_norm = float(np.max(np.abs(x - px)))
         else:
             grad_norm = float(np.max(np.abs(lag_grad)))
         comp_err = float(np.max(np.abs(lam_ineq * c_val))) if m_ineq > 0 else 0.0
