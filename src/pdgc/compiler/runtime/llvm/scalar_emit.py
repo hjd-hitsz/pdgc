@@ -12,6 +12,7 @@ from ....typing.shapes import SymDim
 from ...ir.kernel_ir import ScalarGraph
 from ...ir.op_registry import scalar_op_specs
 from ...ir.tensor_ir import CustomOp, ScalarOp
+from ..cuda.math_emit import emit_nvptx_math_call, needs_nvptx_math
 
 
 def dtype_to_llvm(dtype: np.dtype) -> ir.Type:
@@ -186,28 +187,6 @@ def emit_scalar_graph(
     opaque_cache: dict[int, list[list[Any]]] = {}
     op_specs = scalar_op_specs()
     is_nvptx = str(module.triple).startswith("nvptx")
-    nvptx_math_ops = {
-        ScalarOp.EXP,
-        ScalarOp.EXPM1,
-        ScalarOp.LOG,
-        ScalarOp.LOG1P,
-        ScalarOp.SIN,
-        ScalarOp.COS,
-        ScalarOp.TAN,
-        ScalarOp.ARCSIN,
-        ScalarOp.ARCCOS,
-        ScalarOp.ARCTAN,
-        ScalarOp.TANH,
-        ScalarOp.SINH,
-        ScalarOp.COSH,
-        ScalarOp.ASINH,
-        ScalarOp.ACOSH,
-        ScalarOp.ATANH,
-        ScalarOp.POW,
-        ScalarOp.FMOD,
-        ScalarOp.HYPOT,
-        ScalarOp.ATAN2,
-    }
     cmp_ops = {
         ScalarOp.LT: "<",
         ScalarOp.LE: "<=",
@@ -324,11 +303,10 @@ def emit_scalar_graph(
                 gt = builder.icmp_signed(">", a, z)
                 lt = builder.icmp_signed("<", a, z)
                 vals[node.id] = builder.select(gt, pos, builder.select(lt, neg, z))
-        elif is_nvptx and op in nvptx_math_ops and is_float_dtype(dt):
-            if nvptx_math_emitter is None:
-                raise PDGCCompileError(f"NVPTX math emitter required for op {op}")
+        elif is_nvptx and needs_nvptx_math(op) and is_float_dtype(dt):
             op_args = [vals[int(aid)] for aid in node.args]
-            vals[node.id] = nvptx_math_emitter(builder, module, op, dt, op_args)
+            math_fn = emit_nvptx_math_call if nvptx_math_emitter is None else nvptx_math_emitter
+            vals[node.id] = math_fn(builder, module, op, dt, op_args)
         elif spec.arity == 1 and spec.num_kind == "float":
             a = vals[int(node.args[0])]
             if spec.llvm_intrinsic is not None:
