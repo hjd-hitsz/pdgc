@@ -253,7 +253,7 @@ def _bench_ik_dtype(
     batches: list[int],
     repeats: int,
 ) -> tuple[list[dict[str, Any]], float, float]:
-    tol = 1e-4 if dtype == np.dtype(np.float32) else 1e-6
+    tol = 1e-3 if dtype == np.dtype(np.float32) else 1e-6
     cpu_solver = maker(tol=tol, backend="llvm")
     gpu_solver = maker(tol=tol, backend="cuda")
 
