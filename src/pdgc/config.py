@@ -38,6 +38,9 @@ class RuntimeConfig:
         blas_dim_raw = os.environ.get("PDGC_BLAS_MIN_DIM", "24")
         blas_flops_raw = os.environ.get("PDGC_BLAS_MIN_FLOPS", "32768")
         lapack_n_raw = os.environ.get("PDGC_LAPACK_MIN_N", "48")
+        cuda_block_raw = os.environ.get("PDGC_CUDA_BLOCK_SIZE", "128")
+        cuda_dev_raw = os.environ.get("PDGC_CUDA_DEVICE_ID", "0")
+        cuda_libdev_raw = os.environ.get("PDGC_CUDA_USE_LIBDEVICE", "0")
         cls._state = {
             "compilation_cache_dir": cache_dir,
             "persistent_cache_min_compile_time_secs": max(0.0, float(min_sec_raw)),
@@ -49,6 +52,9 @@ class RuntimeConfig:
             "blas_min_dim": max(1, int(blas_dim_raw)),
             "blas_min_flops": max(1, int(blas_flops_raw)),
             "lapack_min_n": max(1, int(lapack_n_raw)),
+            "cuda_block_size": max(1, int(cuda_block_raw)),
+            "cuda_device_id": max(0, int(cuda_dev_raw)),
+            "cuda_use_libdevice": cuda_libdev_raw.strip().lower() in ("1", "true", "yes", "on"),
         }
         cls._initialized = True
 
@@ -99,12 +105,18 @@ class RuntimeConfig:
                 "blas_min_dim",
                 "blas_min_flops",
                 "lapack_min_n",
+                "cuda_block_size",
             ):
                 iv = int(value)
                 if iv < 1:
                     raise ValueError(f"{key} must be >= 1, got {iv}")
                 cls._state[key] = iv
-            elif key == "enable_simd":
+            elif key == "cuda_device_id":
+                iv = int(value)
+                if iv < 0:
+                    raise ValueError(f"{key} must be >= 0, got {iv}")
+                cls._state[key] = iv
+            elif key in ("enable_simd", "cuda_use_libdevice"):
                 cls._state[key] = bool(value)
 
     @classmethod

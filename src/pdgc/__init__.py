@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from importlib.metadata import version
 
+from .compiler.runtime.cuda.device_array import DeviceArray, to_device, to_host
+from .compiler.runtime.cuda.driver import cuda_available, cuda_device_info
 from .config import (
     RuntimeConfig,
     get_config,
@@ -166,4 +168,9 @@ __all__ = [
     "ParametricQP",
     "ParametricQPPlan",
     "BatchedQP",
+    "DeviceArray",
+    "to_device",
+    "to_host",
+    "cuda_available",
+    "cuda_device_info",
 ]

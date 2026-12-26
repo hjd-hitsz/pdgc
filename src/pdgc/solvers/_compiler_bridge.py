@@ -153,14 +153,62 @@ def _compile_batched(
     fg_kernel: CompiledKernel | None = None
     fg_ir: KernelIR | None = None
 
-    if "f" in req_set:
-        f_ir = optimize_and_lower(program.graph, (f_id,), name=f"{request.solver_name}_f")
-        f_kernel = compile_solver_kernel(f_ir, backend)
-
     cloned = clone_tensor_graph(program.graph)
     em = GraphEmitter(cloned)
     loss_id = em.reduce(TensorOp.BATCH_REDUCE_SUM, f_id, (0,), keepdims=False)
     vg = value_and_grad_graph(cloned, loss_id, x_ids)
+    if backend == "cuda":
+        if request.has_bounds:
+            raise PDGCCompileError(
+                f"{request.solver_name} with bounds is not supported on CUDA backend"
+            )
+        single_cuda_x = (
+            len(x_specs) == 1
+            and len(x_specs[0].shape.batch_dims) == 1
+            and isinstance(x_specs[0].shape.batch_dims[0], SymDim)
+            and x_specs[0].shape.inner_size > 0
+            and program.graph.nodes[f_id].shape.inner_size == 1
+        )
+        if not single_cuda_x:
+            raise PDGCCompileError(
+                f"{request.solver_name} on CUDA backend requires a single batched decision "
+                "array with positive static inner size and scalar per-batch objective"
+            )
+        batch_dim = x_specs[0].shape.batch_dims[0]
+        assert isinstance(batch_dim, SymDim)
+        local_dim = x_specs[0].shape.inner_size
+        if request.solver_name == "batched_bfgs":
+            fg_ir = optimize_and_lower(
+                vg.graph, (f_id, *vg.grad_ids), name=f"{request.solver_name}_fg"
+            )
+            if has_python_custom_op(fg_ir):
+                raise PDGCCompileError("Python custom_op is not supported on CUDA backend")
+            if batch_dim not in fg_ir.sym_dims:
+                raise PDGCCompileError(
+                    f"batched_bfgs on CUDA backend requires dynamic batch dim {batch_dim.name!r} "
+                    "in lowered kernel IR"
+                )
+            raise PDGCCompileError("CUDA backend runtime not linked")
+        jf = jacfwd_graph(vg.graph, vg.grad_ids[0], (x_ids[0],))
+        jem = GraphEmitter(jf.graph)
+        g_flat = jem.reshape_inner(vg.grad_ids[0], HybridShape((batch_dim, local_dim)))
+        h_flat = jem.reshape_inner(
+            jf.jac_ids[0], HybridShape((batch_dim, local_dim, local_dim))
+        )
+        fgh_ir = optimize_and_lower(jf.graph, (f_id, g_flat, h_flat), name="batched_newton_fgh")
+        if has_python_custom_op(fgh_ir):
+            raise PDGCCompileError("Python custom_op is not supported on CUDA backend")
+        if batch_dim not in fgh_ir.sym_dims:
+            raise PDGCCompileError(
+                f"batched_newton on CUDA backend requires dynamic batch dim {batch_dim.name!r} "
+                "in lowered kernel IR"
+            )
+        raise PDGCCompileError("CUDA backend runtime not linked")
+
+    if "f" in req_set:
+        f_ir = optimize_and_lower(program.graph, (f_id,), name=f"{request.solver_name}_f")
+        f_kernel = compile_solver_kernel(f_ir, backend)
+
     if "fg" in req_set:
         fg_ir = optimize_and_lower(vg.graph, (f_id, *vg.grad_ids), name=f"{request.solver_name}_fg")
         fg_kernel = compile_solver_kernel(fg_ir, backend)
@@ -324,6 +372,14 @@ def _compile_least_squares(
 
 class DefaultOracleCompiler:
     def __call__(self, request: OracleCompileRequest) -> CompiledOracle:
+        if request.options.backend == "cuda" and request.solver_name not in (
+            "batched_bfgs",
+            "batched_newton",
+        ):
+            raise PDGCCompileError(
+                f"Solver {request.solver_name!r} is not supported on CUDA backend; "
+                "supported CUDA solvers are BatchedBFGS, BatchedNewton, and BatchedQP"
+            )
         batch_zero = request.solver_name in ("batched_bfgs", "batched_newton")
         static_pos_set = set(request.static_argnums) | set(request.static_arg_positions)
         effective_static = tuple(sorted(static_pos_set))

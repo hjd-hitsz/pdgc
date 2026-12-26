@@ -72,9 +72,9 @@ class QPResult:
 
 @dataclass(frozen=True)
 class BatchedQPResult:
-    x: np.ndarray
-    y: np.ndarray
-    z: np.ndarray
+    x: Any
+    y: Any
+    z: Any
     values: np.ndarray
     primal_residuals: np.ndarray
     dual_residuals: np.ndarray

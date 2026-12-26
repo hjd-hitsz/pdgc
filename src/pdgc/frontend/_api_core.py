@@ -11,9 +11,14 @@ from ..compiler.ir.kernel_ir import KernelIR
 from ..compiler.ir.tensor_ir import GraphInputSpec, TracedProgram
 from ..compiler.runtime.abi import CompiledKernel
 from ..compiler.runtime.cache import freeze_static_value
+from ..compiler.runtime.cuda.device_array import (
+    DeviceArray,
+    has_cuda_array_interface,
+    is_device_array,
+)
 from ..compiler.runtime.interpreter import InterpreterKernel
 from ..compiler.runtime.llvm import compile_kernel_llvm
-from ..exceptions import PDGCShapeError, PDGCTypeError
+from ..exceptions import PDGCCompileError, PDGCShapeError, PDGCTypeError
 from ..typing.dtypes import validate_dtype
 from ..typing.pytree import PyTreeDef, tree_flatten, tree_unflatten
 from ..typing.shapes import SymDim
@@ -73,6 +78,8 @@ def compile_kernel_for_backend(kir: KernelIR, backend: str) -> CompiledKernel:
         if any(op.c_fwd_addr == 0 for op in kir.custom_ops.values()):
             return InterpreterKernel(kir)
         return compile_kernel_llvm(kir)
+    if backend == "cuda":
+        raise PDGCCompileError("CUDA backend runtime not linked")
     raise ValueError(f"Unsupported backend: {backend!r}")
 
 
@@ -82,7 +89,7 @@ def split_call_inputs(
     kwargs: dict[str, Any],
     static_argnums: tuple[int, ...],
     static_argnames: tuple[str, ...],
-) -> tuple[list[np.ndarray], PyTreeDef, set[int], tuple[Any, ...]]:
+) -> tuple[list[Any], PyTreeDef, set[int], tuple[Any, ...]]:
     bound = sig.bind(*args, **kwargs)
     bound.apply_defaults()
     pos_param_names: list[str | None] = []
@@ -131,13 +138,21 @@ def split_call_inputs(
         else tuple(traced_pos_values)
     )
     flat_raw, in_treedef = tree_flatten(traced_input_tree)
-    flat_arrays: list[np.ndarray] = []
+    flat_arrays: list[Any] = []
     for raw in flat_raw:
-        arr = np.asarray(raw)
-        if arr.dtype == np.dtype(object):
-            raise PDGCTypeError(f"Unsupported non-numeric input leaf: {raw!r}")
-        validate_dtype(arr.dtype)
-        flat_arrays.append(arr)
+        if is_device_array(raw):
+            validate_dtype(raw.dtype)
+            flat_arrays.append(raw)
+        elif has_cuda_array_interface(raw):
+            dev_arr = DeviceArray.from_cuda_array_interface(raw)
+            validate_dtype(dev_arr.dtype)
+            flat_arrays.append(dev_arr)
+        else:
+            arr = np.asarray(raw)
+            if arr.dtype == np.dtype(object):
+                raise PDGCTypeError(f"Unsupported non-numeric input leaf: {raw!r}")
+            validate_dtype(arr.dtype)
+            flat_arrays.append(arr)
     static_sig = tuple(sorted((k, freeze_static_value(v)) for k, v in static_values.items()))
     coarse_key: tuple[Any, ...] = (
         in_treedef,
@@ -153,8 +168,8 @@ def validate_tangent_trees(
     argnums: tuple[int, ...],
     tangent_trees: tuple[Any, ...],
     label: str,
-) -> tuple[list[np.ndarray], tuple[PyTreeDef, ...]]:
-    tan_arrays: list[np.ndarray] = []
+) -> tuple[list[Any], tuple[PyTreeDef, ...]]:
+    tan_arrays: list[Any] = []
     tan_defs: list[PyTreeDef] = []
     for ap, t_tree in zip(argnums, tangent_trees):
         if ap < 0 or ap >= len(primal_args):
@@ -167,8 +182,18 @@ def validate_tangent_trees(
             raise PDGCShapeError(f"{label} tangent PyTree structure mismatch with primal")
         tan_defs.append(t_def)
         for p_leaf, t_leaf in zip(p_leaves, t_leaves):
-            p_arr = np.asarray(p_leaf)
-            t_arr = np.asarray(t_leaf)
+            if is_device_array(p_leaf):
+                p_arr: Any = p_leaf
+            elif has_cuda_array_interface(p_leaf):
+                p_arr = DeviceArray.from_cuda_array_interface(p_leaf)
+            else:
+                p_arr = np.asarray(p_leaf)
+            if is_device_array(t_leaf):
+                t_arr: Any = t_leaf
+            elif has_cuda_array_interface(t_leaf):
+                t_arr = DeviceArray.from_cuda_array_interface(t_leaf)
+            else:
+                t_arr = np.asarray(t_leaf)
             validate_dtype(t_arr.dtype)
             if t_arr.dtype != p_arr.dtype:
                 raise PDGCTypeError(
@@ -183,7 +208,7 @@ def validate_tangent_trees(
 
 
 def match_specs_and_dims(
-    arrays: Sequence[np.ndarray],
+    arrays: Sequence[Any],
     specs: Sequence[GraphInputSpec],
 ) -> dict[SymDim, int] | None:
     if len(arrays) != len(specs):
@@ -204,7 +229,7 @@ def match_specs_and_dims(
 
 
 def unflatten_wrt_outputs(
-    flat_outs: Sequence[np.ndarray],
+    flat_outs: Sequence[Any],
     wrt_arg_trees: tuple[tuple[PyTreeDef, int], ...],
     argnums_is_int: bool,
 ) -> Any:

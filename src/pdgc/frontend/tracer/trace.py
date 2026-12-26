@@ -11,6 +11,11 @@ import pdgc.frontend.graph_builder
 
 from ...compiler.ir.tensor_ir import GraphInputSpec, TensorGraph, TracedProgram
 from ...compiler.runtime.cache import freeze_static_value
+from ...compiler.runtime.cuda.device_array import (
+    DeviceArray,
+    has_cuda_array_interface,
+    is_device_array,
+)
 from ...exceptions import PDGCShapeError, PDGCTypeError
 from ...typing.dtypes import validate_dtype
 from ...typing.pytree import tree_flatten, tree_unflatten
@@ -136,14 +141,27 @@ def _collect_leaf_meta(
                 value[k], sub_spec, argpos, f"{prefix}_{k}", is_diff, out
             )
         return
-    arr = np.asarray(value)
-    if arr.dtype == np.dtype(object):
-        raise PDGCTypeError(f"Unsupported non-numeric input leaf {prefix!r}: {value!r}")
-    dt = validate_dtype(arr.dtype)
+    if is_device_array(value):
+        arr_dtype = value.dtype
+        arr_ndim = value.ndim
+        arr_shape = value.shape
+    elif has_cuda_array_interface(value):
+        dev_arr = DeviceArray.from_cuda_array_interface(value)
+        arr_dtype = dev_arr.dtype
+        arr_ndim = dev_arr.ndim
+        arr_shape = dev_arr.shape
+    else:
+        arr = np.asarray(value)
+        if arr.dtype == np.dtype(object):
+            raise PDGCTypeError(f"Unsupported non-numeric input leaf {prefix!r}: {value!r}")
+        arr_dtype = arr.dtype
+        arr_ndim = arr.ndim
+        arr_shape = arr.shape
+    dt = validate_dtype(arr_dtype)
     if spec is None:
         explicit_axes: dict[int, SymDim] | None = None
     elif isinstance(spec, dict):
-        explicit_axes = _parse_axis_map(spec, arr.ndim)
+        explicit_axes = _parse_axis_map(spec, arr_ndim)
     else:
         raise PDGCTypeError(
             f"Leaf dynamic_axes spec for {prefix!r} must be dict or None, got {spec!r}"
@@ -152,7 +170,7 @@ def _collect_leaf_meta(
         _LeafMeta(
             name=prefix,
             argpos=argpos,
-            concrete_shape=tuple(int(d) for d in arr.shape),
+            concrete_shape=tuple(int(d) for d in arr_shape),
             dtype=dt,
             is_diff=is_diff,
             explicit_axes=explicit_axes,

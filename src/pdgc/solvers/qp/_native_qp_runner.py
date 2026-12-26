@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from typing import Any
 
 import numpy as np
 from scipy import sparse as sp_sparse
@@ -14,6 +15,7 @@ from ...compiler.runtime.llvm._solver_qp_sparse import (
     qp_sparse_workspace_bytes,
 )
 from ...compiler.runtime.parallel import dispatch_range_chunks
+from ...exceptions import PDGCCompileError
 from ._qp_registry import _NativeQPRegistry
 from .types import BatchedQPResult, QPOptions, QPResult, QPStatus, QPWarmStart, decode_qp_status
 
@@ -70,6 +72,10 @@ def run_dense_qp(
     retain_kkt: bool = False,
     compile_count: int | None = None,
 ) -> QPResult:
+    if options.backend == "cuda":
+        raise PDGCCompileError(
+            "Dense/sparse single-instance QP is not supported on CUDA backend; use BatchedQP"
+        )
     if options.backend != "llvm":
         raise ValueError(f"Unsupported QP backend: {options.backend!r}")
     if options.solve_mode != "ssn":
@@ -158,6 +164,10 @@ def run_sparse_qp(
     retain_kkt: bool = False,
     compile_count: int | None = None,
 ) -> tuple[QPResult, int]:
+    if options.backend == "cuda":
+        raise PDGCCompileError(
+            "Dense/sparse single-instance QP is not supported on CUDA backend; use BatchedQP"
+        )
     if options.backend != "llvm":
         raise ValueError(f"Unsupported QP backend: {options.backend!r}")
     if options.solve_mode == "ssn":
@@ -245,18 +255,22 @@ def run_sparse_qp(
 def run_batched_qp(
     n: int,
     m: int,
-    P: np.ndarray,
-    q: np.ndarray,
-    A: np.ndarray,
-    l: np.ndarray,
-    u: np.ndarray,
-    lx: np.ndarray,
-    ux: np.ndarray,
+    P: Any,
+    q: Any,
+    A: Any,
+    l: Any,
+    u: Any,
+    lx: Any,
+    ux: Any,
     options: QPOptions,
     *,
     warm_start: QPWarmStart | None = None,
     compile_count: int = 1,
 ) -> tuple[BatchedQPResult, int]:
+    if options.backend == "cuda":
+        raise PDGCCompileError("CUDA backend runtime not linked")
+    if options.backend != "llvm":
+        raise ValueError(f"Unsupported QP backend: {options.backend!r}")
     dt = np.dtype(q.dtype)
     batch_size = int(q.shape[0])
     if batch_size == 0:

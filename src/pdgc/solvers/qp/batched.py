@@ -4,6 +4,11 @@ from typing import Any
 
 import numpy as np
 
+from ...compiler.runtime.cuda.device_array import (
+    DeviceArray,
+    has_cuda_array_interface,
+    is_device_array,
+)
 from ._native_qp_runner import run_batched_qp
 from .solver import _build_qp_options
 from .types import BatchedQPResult, QPOptions, QPWarmStart
@@ -57,54 +62,67 @@ class BatchedQP:
 
     def solve(
         self,
-        P: np.ndarray,
-        q: np.ndarray,
-        A: np.ndarray | None = None,
-        l: np.ndarray | None = None,
-        u: np.ndarray | None = None,
-        lx: np.ndarray | None = None,
-        ux: np.ndarray | None = None,
+        P: Any,
+        q: Any,
+        A: Any = None,
+        l: Any = None,
+        u: Any = None,
+        lx: Any = None,
+        ux: Any = None,
         *,
         warm_start: QPWarmStart | None = None,
     ) -> BatchedQPResult:
         n, m, dt = self.n, self.m, self.dtype
-        p_arr = np.ascontiguousarray(P, dtype=dt)
-        q_arr = np.ascontiguousarray(q, dtype=dt)
+        is_cuda = self.options.backend == "cuda"
+        if is_cuda and is_device_array(q):
+            q_arr: Any = q
+            if q_arr.dtype != dt:
+                raise ValueError(f"Expected q dtype {dt}, got {q_arr.dtype}")
+        elif is_cuda and has_cuda_array_interface(q):
+            q_arr = DeviceArray.from_cuda_array_interface(q)
+            if q_arr.dtype != dt:
+                raise ValueError(f"Expected q dtype {dt}, got {q_arr.dtype}")
+        else:
+            q_arr = np.ascontiguousarray(q, dtype=dt)
         if q_arr.ndim != 2 or q_arr.shape[1] != n:
             raise ValueError(f"Expected q shape (B, {n}), got {q_arr.shape}")
         batch_size = int(q_arr.shape[0])
+
+        if m > 0 and (A is None or l is None or u is None):
+            raise ValueError("A, l, and u are required when m > 0")
+        raw_map: dict[str, Any] = {
+            "P": P,
+            "A": np.empty((batch_size, 0, n), dtype=dt) if (m == 0 and A is None) else A,
+            "l": np.empty((batch_size, 0), dtype=dt) if (m == 0 and l is None) else l,
+            "u": np.empty((batch_size, 0), dtype=dt) if (m == 0 and u is None) else u,
+            "lx": np.full((batch_size, n), -np.inf, dtype=dt) if lx is None else lx,
+            "ux": np.full((batch_size, n), np.inf, dtype=dt) if ux is None else ux,
+        }
+        arrs: dict[str, Any] = {}
+        for name, raw in raw_map.items():
+            if is_cuda and is_device_array(raw):
+                if raw.dtype != dt:
+                    raise ValueError(f"Expected {name} dtype {dt}, got {raw.dtype}")
+                arrs[name] = raw
+            elif is_cuda and has_cuda_array_interface(raw):
+                dev_arr = DeviceArray.from_cuda_array_interface(raw)
+                if dev_arr.dtype != dt:
+                    raise ValueError(f"Expected {name} dtype {dt}, got {dev_arr.dtype}")
+                arrs[name] = dev_arr
+            else:
+                arrs[name] = np.ascontiguousarray(raw, dtype=dt)
+        p_arr = arrs["P"]
+        a_arr = arrs["A"]
+        l_arr = arrs["l"]
+        u_arr = arrs["u"]
+        lx_arr = arrs["lx"]
+        ux_arr = arrs["ux"]
         if p_arr.shape != (batch_size, n, n):
             raise ValueError(f"Expected P shape ({batch_size}, {n}, {n}), got {p_arr.shape}")
-        if m == 0:
-            a_arr = np.empty((batch_size, 0, n), dtype=dt) if A is None else np.ascontiguousarray(
-                A, dtype=dt
-            )
-            l_arr = np.empty((batch_size, 0), dtype=dt) if l is None else np.ascontiguousarray(
-                l, dtype=dt
-            )
-            u_arr = np.empty((batch_size, 0), dtype=dt) if u is None else np.ascontiguousarray(
-                u, dtype=dt
-            )
-        else:
-            if A is None or l is None or u is None:
-                raise ValueError("A, l, and u are required when m > 0")
-            a_arr = np.ascontiguousarray(A, dtype=dt)
-            l_arr = np.ascontiguousarray(l, dtype=dt)
-            u_arr = np.ascontiguousarray(u, dtype=dt)
         if a_arr.shape != (batch_size, m, n):
             raise ValueError(f"Expected A shape ({batch_size}, {m}, {n}), got {a_arr.shape}")
         if l_arr.shape != (batch_size, m) or u_arr.shape != (batch_size, m):
             raise ValueError(f"Expected l/u shape ({batch_size}, {m})")
-        lx_arr = (
-            np.full((batch_size, n), -np.inf, dtype=dt)
-            if lx is None
-            else np.ascontiguousarray(lx, dtype=dt)
-        )
-        ux_arr = (
-            np.full((batch_size, n), np.inf, dtype=dt)
-            if ux is None
-            else np.ascontiguousarray(ux, dtype=dt)
-        )
         if lx_arr.shape != (batch_size, n) or ux_arr.shape != (batch_size, n):
             raise ValueError(f"Expected lx/ux shape ({batch_size}, {n})")
 

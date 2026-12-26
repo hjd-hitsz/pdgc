@@ -74,7 +74,7 @@ def _build_qp_options(
             linear_solver=d.linear_solver if linear_solver is None else linear_solver,
             backend=d.backend if backend is None else backend,
         )
-    if opts.backend != "llvm":
+    if opts.backend not in ("llvm", "cuda"):
         raise ValueError(f"Unsupported QP backend: {opts.backend!r}")
     if opts.solve_mode not in ("ssn", "admm_polish"):
         raise ValueError(f"Unsupported QP solve_mode: {opts.solve_mode!r}")
