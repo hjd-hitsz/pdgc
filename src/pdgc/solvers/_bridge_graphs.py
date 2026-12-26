@@ -42,6 +42,10 @@ def compile_solver_kernel(kir: KernelIR, backend: str) -> CompiledKernel:
         if has_python_custom_op(kir):
             return InterpreterKernel(kir)
         return compile_kernel_llvm(kir)
+    if backend == "cuda":
+        if has_python_custom_op(kir):
+            raise PDGCCompileError("Python custom_op is not supported on CUDA backend")
+        raise PDGCCompileError("CUDA backend runtime not linked")
     raise ValueError(f"Unsupported solver backend: {backend!r}")
 
 

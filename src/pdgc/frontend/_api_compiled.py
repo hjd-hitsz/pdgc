@@ -8,8 +8,6 @@ import weakref
 from collections.abc import Callable, Mapping
 from typing import Any
 
-import numpy as np
-
 from ..compiler.runtime.cache import CacheStats, ShapePolyCache, freeze_static_value
 from ..exceptions import PDGCCompileError, PDGCShapeError
 from ..typing.pytree import PyTreeDef, tree_flatten, tree_unflatten
@@ -51,7 +49,7 @@ class _BucketedEntryCache:
     def resolve(
         self,
         coarse_key: tuple[Any, ...],
-        all_inputs: list[np.ndarray],
+        all_inputs: list[Any],
         compile_fn: Callable[[], tuple[Any, CompiledEntry]],
     ) -> tuple[CompiledEntry, dict[SymDim, int]]:
         with self._lock:
@@ -139,7 +137,7 @@ class TransformCache:
         backend: str,
         diff_pos: tuple[int, ...],
         primal_args: tuple[Any, ...],
-        all_inputs: list[np.ndarray],
+        all_inputs: list[Any],
         call_coarse_key: tuple[Any, ...],
     ) -> tuple[CompiledEntry, dict[SymDim, int]]:
         if inspect.ismethod(base_fn):
@@ -236,7 +234,7 @@ class CompiledFunction:
         backend: str = "llvm",
         has_aux: bool = False,
     ) -> None:
-        if backend not in ("llvm", "interpreter"):
+        if backend not in ("llvm", "interpreter", "cuda"):
             raise ValueError(f"Unsupported backend: {backend!r}")
         if has_aux and mode not in ("grad", "value_and_grad"):
             raise ValueError("has_aux=True is only supported for grad and value_and_grad")
@@ -265,7 +263,7 @@ class CompiledFunction:
 
     def _split_hvp_args(
         self, args: tuple[Any, ...]
-    ) -> tuple[tuple[Any, ...], list[np.ndarray], tuple[PyTreeDef, ...]]:
+    ) -> tuple[tuple[Any, ...], list[Any], tuple[PyTreeDef, ...]]:
         if self.argnums_is_int:
             ap = self.argnums[0]
             if len(args) < ap + 2:
@@ -291,7 +289,7 @@ class CompiledFunction:
 
     def _resolve_and_prepare(
         self, args: tuple[Any, ...], kwargs: dict[str, Any]
-    ) -> tuple[CompiledEntry, list[np.ndarray], dict[SymDim, int]]:
+    ) -> tuple[CompiledEntry, list[Any], dict[SymDim, int]]:
         if self.mode == "hvp":
             primal_args, tan_arrays, _ = self._split_hvp_args(args)
         else:

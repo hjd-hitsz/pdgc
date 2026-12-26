@@ -6,6 +6,11 @@ from typing import Any, overload
 
 import numpy as np
 
+from ..compiler.runtime.cuda.device_array import (
+    DeviceArray,
+    has_cuda_array_interface,
+    is_device_array,
+)
 from ..exceptions import PDGCCompileError, PDGCShapeError, PDGCTypeError
 from ..typing.pytree import tree_flatten, tree_unflatten
 from ._api_compile import (
@@ -71,7 +76,7 @@ def jit(
     static_argnames: str | Sequence[str] = (),
     backend: str = "llvm",
 ) -> CompiledFunction | Callable[[Callable[..., Any]], CompiledFunction]:
-    if backend not in ("llvm", "interpreter"):
+    if backend not in ("llvm", "interpreter", "cuda"):
         raise ValueError(f"Unsupported backend: {backend!r}")
     s_nums, s_names = normalize_static_args(static_argnums, static_argnames)
     dyn_copy = None if dynamic_axes is None else dict(dynamic_axes)
@@ -270,7 +275,7 @@ def vjp(
     base_fn, dyn, s_nums, s_names = _unwrap_for_transform(
         fn, dynamic_axes, static_argnums, static_argnames
     )
-    if backend not in ("llvm", "interpreter"):
+    if backend not in ("llvm", "interpreter", "cuda"):
         raise ValueError(f"Unsupported backend: {backend!r}")
     sig = inspect.signature(base_fn)
     flat_inputs, _, static_pos, call_coarse_key = split_call_inputs(
@@ -301,9 +306,14 @@ def vjp(
         cot_leaves, cot_def = tree_flatten(cotangent)
         if cot_def != out_treedef:
             raise PDGCShapeError("vjp cotangent PyTree structure mismatch with primal output")
-        cot_arrays: list[np.ndarray] = []
+        cot_arrays: list[Any] = []
         for idx, (leaf, exp_sh, exp_dt) in enumerate(zip(cot_leaves, out_shapes, out_dtypes)):
-            arr = np.asarray(leaf)
+            if is_device_array(leaf):
+                arr: Any = leaf
+            elif has_cuda_array_interface(leaf):
+                arr = DeviceArray.from_cuda_array_interface(leaf)
+            else:
+                arr = np.asarray(leaf)
             if arr.dtype != exp_dt:
                 raise PDGCTypeError(
                     f"vjp cotangent leaf {idx} dtype mismatch: {arr.dtype} vs {exp_dt}"
@@ -333,7 +343,7 @@ def jvp(
     base_fn, dyn, s_nums, s_names = _unwrap_for_transform(
         fn, dynamic_axes, static_argnums, static_argnames
     )
-    if backend not in ("llvm", "interpreter"):
+    if backend not in ("llvm", "interpreter", "cuda"):
         raise ValueError(f"Unsupported backend: {backend!r}")
     primal_tuple = tuple(primals)
     tangent_tuple = tuple(tangents)
