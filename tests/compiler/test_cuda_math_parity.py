@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from pdgc.compiler.ir.tensor_ir import ScalarOp
+from pdgc.compiler.runtime.cuda.driver import cuda_available
 from pdgc.compiler.runtime.cuda.math_emit import emit_nvptx_math_call, needs_nvptx_math
 from pdgc.exceptions import PDGCCompileError
 
@@ -168,6 +169,8 @@ class _CudaPTXRunner:
 
 @pytest.fixture(scope="module")
 def cuda_runner() -> _CudaPTXRunner:
+    if not cuda_available():
+        pytest.skip("CUDA GPU unavailable")
     return _CudaPTXRunner()
 
 
@@ -346,6 +349,7 @@ def _binary_inputs(op: ScalarOp, dtype: np.dtype) -> tuple[np.ndarray, np.ndarra
     return np.asarray(xs, dtype=dtype), np.asarray(ys, dtype=dtype)
 
 
+@pytest.mark.skipif(not cuda_available(), reason="CUDA GPU unavailable")
 @pytest.mark.parametrize("dtype", [np.dtype(np.float64), np.dtype(np.float32)])
 @pytest.mark.parametrize(
     ("op", "np_fn"),
@@ -381,6 +385,7 @@ def test_cuda_unary_math_parity(
     _assert_parity(got, ref, dtype)
 
 
+@pytest.mark.skipif(not cuda_available(), reason="CUDA GPU unavailable")
 @pytest.mark.parametrize("dtype", [np.dtype(np.float64), np.dtype(np.float32)])
 @pytest.mark.parametrize(
     ("op", "np_fn"),
