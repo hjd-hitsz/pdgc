@@ -200,3 +200,22 @@ def test_vmap_fail_fast_errors() -> None:
         pg.vmap(lambda tbl, i: tbl[i], in_axes=(0, 0))(
             np.ones((3, 4, 2)), np.array([0, 1, 2], dtype=np.int32)
         )
+
+
+def test_grad_nested_vmap_unifies_provisional_dims() -> None:
+    def leaf_loss(q: Any, bias: Any) -> Any:
+        diff = q - bias
+        return 0.5 * np.sum(diff * diff)
+
+    def total_loss(tree: dict[str, Any]) -> Any:
+        return np.sum(pg.vmap(leaf_loss, in_axes=(0, 0))(tree["q"], tree["bias"]))
+
+    grad_fn = pg.grad(total_loss)
+    rng = np.random.default_rng(7)
+    for b in (4, 17, 0):
+        q = rng.normal(size=(b, 3))
+        bias = rng.normal(size=(b, 3))
+        out = grad_fn({"q": q, "bias": bias})
+        np.testing.assert_allclose(out["q"], q - bias, rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(out["bias"], bias - q, rtol=1e-12, atol=1e-12)
+    assert grad_fn.compile_count == 1

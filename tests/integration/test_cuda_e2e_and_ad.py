@@ -456,15 +456,14 @@ def test_cuda_device_array_zero_copy_pipeline_and_config() -> None:
         shifted_d = pg.jit(shift_tree, backend="cuda")(tree_d)
         assert all(isinstance(leaf, pg.DeviceArray) for leaf in pg.tree_flatten(shifted_d)[0])
 
-        dyn = {0: {"q": {0: "B"}, "bias": {0: "B"}}}
-        grads_d = pg.grad(total_energy, dynamic_axes=dyn, backend="cuda")(shifted_d)
+        grads_d = pg.grad(total_energy, backend="cuda")(shifted_d)
         assert all(isinstance(leaf, pg.DeviceArray) for leaf in pg.tree_flatten(grads_d)[0])
 
         out_d = pg.vmap(scale_step, backend="cuda")(grads_d["q"])
         assert isinstance(out_d, pg.DeviceArray)
 
         shifted_h = pg.jit(shift_tree, backend="llvm")(tree_h)
-        grads_h = pg.grad(total_energy_cpu, dynamic_axes=dyn, backend="llvm")(shifted_h)
+        grads_h = pg.grad(total_energy_cpu, backend="llvm")(shifted_h)
         out_h = pg.vmap(scale_step, backend="llvm")(grads_h["q"])
 
         assert_allclose_tree(pg.to_host(shifted_d), shifted_h, rtol=1e-12, atol=1e-12)

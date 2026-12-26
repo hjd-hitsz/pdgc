@@ -3,6 +3,7 @@ from __future__ import annotations
 import functools
 import types
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -11,7 +12,7 @@ import pdgc.frontend.graph_builder
 
 from ...compiler.autodiff._custom_ad import splice_subgraph
 from ...compiler.autodiff._graph_ops import GraphEmitter
-from ...compiler.ir.tensor_ir import TensorGraph
+from ...compiler.ir.tensor_ir import EnvArgPayload, TensorGraph, TensorOp
 from ...compiler.passes.vmap_lift import lift_graph_vmap
 from ...compiler.runtime.cuda.device_array import (
     DeviceArray,
@@ -213,6 +214,19 @@ class VMapFunction:
         lifted_graph, lifted_outs, out_mapped = lift_graph_vmap(
             sub_builder.graph, sub_out_ids, resolved_batch, mapped_slots
         )
+        for idx, lnode in enumerate(lifted_graph.nodes):
+            if lnode.op != TensorOp.ENV_ARG:
+                continue
+            assert isinstance(lnode.payload, EnvArgPayload)
+            outer_node = outer.graph.nodes[outer_env_ids[lnode.payload.slot]]
+            if outer_node.shape == lnode.shape:
+                continue
+            if outer.dims.resolve_shape(outer_node.shape) != outer.dims.resolve_shape(lnode.shape):
+                raise PDGCShapeError(
+                    f"Subgraph ENV_ARG slot {lnode.payload.slot} shape mismatch: "
+                    f"{lnode.shape.dims} vs {outer_node.shape.dims}"
+                )
+            lifted_graph.nodes[idx] = replace(lnode, shape=outer_node.shape)
         outer_em = GraphEmitter(outer.graph)
         id_map = splice_subgraph(outer_em, lifted_graph, tuple(outer_env_ids))
 
