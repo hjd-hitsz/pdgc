@@ -150,11 +150,16 @@ uv run pytest -v
 - `pdgc.solvers`: Modular line search, pluggable linear solvers (dense, CG, sparse QDLDL), unconstrained/box (`LBFGS`, `LBFGSB`, `BFGS`, `BatchedBFGS`, `DenseNewton`, `BatchedNewton`, `NewtonCG`, `TrustRegionNewtonCG`), nonlinear least squares (`GaussNewton`, `LevenbergMarquardt`), and constrained (`AugmentedLagrangian`, `SQP`) solvers.
 - `pdgc.testing`: Finite-difference gradcheck and interpreter/LLVM parity utilities.
 
-Detailed design notes:
+Detailed design notes & Chinese implementation tutorials:
 
-- [IR & Layering Invariants](docs/architecture/ir_invariants.md) · [中文](docs/architecture/ir_invariants.zh-CN.md)
-- [LLVM ABI, SIMD, Multithreading & Caching](docs/architecture/llvm_abi_and_simd.md) · [中文](docs/architecture/llvm_abi_and_simd.zh-CN.md)
-- [Sparse QDLDL & Native Solver Fusion](docs/architecture/sparse_qdldl_and_solvers.md) · [中文](docs/architecture/sparse_qdldl_and_solvers.zh-CN.md)
+- **Online Docs (GitHub Pages)**: [https://hjd-hitsz.github.io/pdgc/](https://hjd-hitsz.github.io/pdgc/)
+  - Local preview: `uvx --with mkdocs-material --with jieba mkdocs serve`
+- English architecture invariants:
+  - [IR & Layering Invariants](docs/architecture/ir_invariants.md)
+  - [LLVM ABI, SIMD, Multithreading & Caching](docs/architecture/llvm_abi_and_simd.md)
+  - [Sparse QDLDL, Structured QP & Native Solver Fusion](docs/architecture/sparse_qdldl_and_solvers.md)
+- 中文完整实现教程（11 章全景体系）：
+  - [《PDGC 核心实现完全教程》总览与学习路线](docs/zh-CN/README.md)
 
 ## License
 

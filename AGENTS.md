@@ -24,7 +24,7 @@ Never flatten unrelated modules directly under `src/pdgc/`. Maintain the 5-layer
 - `src/pdgc/solvers/`: Layer 3 — domain-agnostic optimization solver library:
   - `base.py`, `protocol.py`, `line_search/` (`backtracking.py`, `wolfe.py`, `trust_region.py`), `linear/` (`base.py`, `cg.py`, `dense.py`, `sparse.py`), `unconstrained/` (`lbfgs.py`, `bfgs.py`, `newton.py`, `newton_cg.py`, `trust_region_newton.py`, `batched_bfgs.py`), `least_squares/` (`gauss_newton.py`, `lm.py`), `constrained/` (`alm.py`, `sqp.py`, `qp.py`), and `qp/` (`types.py`, `solver.py`, `parametric.py`, `batched.py`).
 - `src/pdgc/testing/`: Layer 4 — `gradcheck.py` and `parity.py`.
-- `docs/architecture/`, `tests/`, `examples/`, `benchmarks/`: Architecture invariant docs, modular tests mirroring package layers plus property fuzzing, robotics formulations, and statistical anti-DCE benchmarks.
+- `docs/architecture/`, `docs/zh-CN/`, `tests/`, `examples/`, `benchmarks/`: English architecture invariant specs, comprehensive 11-chapter Chinese implementation tutorials, modular tests mirroring package layers plus property fuzzing, robotics formulations, and statistical anti-DCE benchmarks.
 
 ## Build, Lint & Test
 

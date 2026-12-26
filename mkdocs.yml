@@ -1,0 +1,111 @@
+site_name: PDGC 核心实现教程
+site_url: https://hjd-hitsz.github.io/pdgc/
+site_description: PDGC（Partially Dynamic Graph Compilation）最新全仓源码 11 章中文核心实现完全教程与架构规范
+repo_name: hjd-hitsz/pdgc
+repo_url: https://github.com/hjd-hitsz/pdgc
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  language: zh
+  font: false
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: 切换到深色模式
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: teal
+      toggle:
+        icon: material/brightness-4
+        name: 切换到浅色模式
+  features:
+    - navigation.instant
+    - navigation.instant.progress
+    - navigation.tracking
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - navigation.footer
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+
+plugins:
+  - search:
+      lang:
+        - zh
+        - en
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.details
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.arithmatex:
+      generic: true
+      smart_dollar: false
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+extra_javascript:
+  - https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js
+  - https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/contrib/auto-render.min.js
+  - javascripts/katex.js
+
+extra_css:
+  - https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css
+  - stylesheets/extra.css
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/hjd-hitsz/pdgc
+
+nav:
+  - 首页: index.md
+  - 中文实现教程:
+      - 教程总览与代码地图: zh-CN/README.md
+      - 一、基石与前端追踪:
+          - 第 1 章：类型系统、HybridShape 与 PyTree: zh-CN/01_typing_and_hybrid_shapes.md
+          - 第 2 章：前端追踪、DimInference 与控制流: zh-CN/02_frontend_tracing_and_ops.md
+      - 二、两级 IR、自动微分与优化降级:
+          - 第 3 章：两级 IR 与算子注册表: zh-CN/03_two_tier_ir.md
+          - 第 4 章：图级自动微分与隐式 KKT: zh-CN/04_autodiff_and_implicit_diff.md
+          - 第 5 章：图优化、vmap 与自适应降级: zh-CN/05_passes_optimization_and_lowering.md
+      - 三、CPU LLVM 与 CUDA 后端:
+          - 第 6 章：CPU 运行时、LLJIT、SIMD 与线代: zh-CN/06_cpu_llvm_runtime_and_linalg.md
+          - 第 7 章：零工具链 CUDA（NVPTX64）后端: zh-CN/07_zero_toolkit_cuda_backend.md
+      - 四、稀疏线代、融合求解器与 QP:
+          - 第 8 章：稀疏发现与四层结构化线代引擎: zh-CN/08_sparse_and_structured_linalg.md
+          - 第 9 章：12 个非线性求解器与原生融合: zh-CN/09_fused_nonlinear_solvers.md
+          - 第 10 章：QP 求解器家族与四路结构融合: zh-CN/10_qp_family_and_structured_fusion.md
+      - 五、验证工程与二次开发:
+          - 第 11 章：测试、机器人学案例与扩展指南: zh-CN/11_testing_examples_and_contributing.md
+  - Architecture (EN):
+      - IR & Layering Invariants: architecture/ir_invariants.md
+      - LLVM ABI, SIMD & Caching: architecture/llvm_abi_and_simd.md
+      - Sparse QDLDL, QP & Solvers: architecture/sparse_qdldl_and_solvers.md
