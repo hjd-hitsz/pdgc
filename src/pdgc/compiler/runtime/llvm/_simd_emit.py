@@ -23,7 +23,13 @@ class _HostFeatureCache:
         return cls._features
 
 
-def detect_simd_width(dtype: np.dtype) -> int:
+def is_nvptx_module(module: ir.Module | None) -> bool:
+    return bool(module is not None and str(module.triple).startswith("nvptx"))
+
+
+def detect_simd_width(dtype: np.dtype, module: ir.Module | None = None) -> int:
+    if is_nvptx_module(module):
+        return 1
     dt = np.dtype(dtype)
     if not RuntimeConfig.get("enable_simd") or not is_float_dtype(dt):
         return 1
@@ -188,6 +194,7 @@ def declare_vec_reduce_fmin(module: ir.Module, dtype: np.dtype, width: int) -> i
 
 
 __all__ = [
+    "is_nvptx_module",
     "detect_simd_width",
     "llvm_float_dtype",
     "vec_type",

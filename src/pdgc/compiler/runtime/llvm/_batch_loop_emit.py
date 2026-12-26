@@ -399,7 +399,7 @@ def emit_batch_loop(
         builder.cbranch(has_zero, skip_bb, run_bb)
         builder.position_at_end(run_bb)
 
-    simd_info = check_simd_batch_loop(stage, specs)
+    simd_info = check_simd_batch_loop(stage, specs, module=module)
     if simd_info is not None:
         s_dt, s_w = simd_info
         inner_ax = len(stage.loop_dims) - 1
