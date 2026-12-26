@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy import sparse as sp_sparse
-from scipy.sparse.csgraph import reverse_cuthill_mckee
+from scipy.sparse.linalg import splu
 
 from ...exceptions import PDGCBoundsError
 
@@ -25,6 +25,130 @@ class BlockSymbolicFactor:
     BLnz: np.ndarray
     BLp: np.ndarray
     BLi: np.ndarray
+
+
+def compute_fill_reducing_perm(v_adj: sp_sparse.csc_matrix) -> np.ndarray:
+    assert v_adj.shape is not None
+    v_cnt = int(v_adj.shape[0])
+    if v_cnt <= 2:
+        return np.arange(v_cnt, dtype=np.int64)
+    pat = v_adj.tocsc().copy()
+    pat.sum_duplicates()
+    pat.sort_indices()
+    pat.data = np.ones(pat.data.size, dtype=np.float64)
+    eye = sp_sparse.eye(v_cnt, format="csc", dtype=np.float64)
+    pat = (pat + eye).tocsc()
+    pat.sum_duplicates()
+    pat.data = np.ones(pat.data.size, dtype=np.float64)
+    deg = np.diff(pat.indptr) - 1
+    max_deg = int(deg.max()) if deg.size > 0 else 0
+    if v_cnt >= 16 and max_deg >= 12:
+        thresh = max(8, max_deg // 4)
+        low_mask = deg <= thresh
+        low_idx = np.flatnonzero(low_mask)
+        if 0 < low_idx.size < v_cnt:
+            sub_ll = pat[low_idx, :][:, low_idx]
+            if sub_ll.nnz == low_idx.size:
+                high_idx = np.flatnonzero(~low_mask)
+                a_lh = pat[low_idx, :][:, high_idx]
+                schur_adj = (pat[high_idx, :][:, high_idx] + (a_lh.T @ a_lh)).tocsc()
+                high_perm = compute_fill_reducing_perm(schur_adj)
+                return np.concatenate([low_idx, high_idx[high_perm]]).astype(np.int64)
+    diag_shift = sp_sparse.diags(deg.astype(np.float64) + 2.0, format="csc")
+    spd = (pat + diag_shift).tocsc()
+    lu = splu(spd, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0)
+    return np.argsort(lu.perm_c).astype(np.int64)
+
+
+def expand_block_symbolic_to_scalar(
+    blk_sizes: np.ndarray,
+    betree: np.ndarray,
+    blp: np.ndarray,
+    bli: np.ndarray,
+    *,
+    build_li: bool = True,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    v_cnt = int(blk_sizes.size)
+    if v_cnt == 0:
+        e64 = np.empty(0, dtype=np.int64)
+        return e64, e64, np.zeros(1, dtype=np.int64), e64
+    bs = np.asarray(blk_sizes, dtype=np.int64)
+    offs = np.empty(v_cnt + 1, dtype=np.int64)
+    offs[0] = 0
+    np.cumsum(bs, out=offs[1:])
+    n = int(offs[v_cnt])
+
+    etree = np.empty(n, dtype=np.int64)
+    lnz = np.empty(n, dtype=np.int64)
+    blnz = np.diff(blp)
+    if np.all(bs == bs[0]):
+        d = int(bs[0])
+        c_arr = np.arange(d, dtype=np.int64)
+        base_cols = offs[:-1, None] + c_arr[None, :]
+        etree_2d = base_cols + 1
+        last_et = np.where(betree >= 0, betree * d, -1)
+        etree_2d[:, d - 1] = last_et
+        etree = etree_2d.reshape(n)
+        lnz_2d = (d - 1 - c_arr)[None, :] + (blnz * d)[:, None]
+        lnz = lnz_2d.reshape(n)
+    else:
+        for k in range(v_cnt):
+            c0, dk = int(offs[k]), int(bs[k])
+            ps, pe = int(blp[k]), int(blp[k + 1])
+            off_cnt = int(bs[bli[ps:pe]].sum()) if pe > ps else 0
+            for c in range(dk):
+                etree[c0 + c] = (
+                    c0 + c + 1
+                    if c < dk - 1
+                    else (int(offs[int(betree[k])]) if int(betree[k]) >= 0 else -1)
+                )
+                lnz[c0 + c] = (dk - 1 - c) + off_cnt
+
+    lp = np.empty(n + 1, dtype=np.int64)
+    lp[0] = 0
+    np.cumsum(lnz, out=lp[1:])
+    if not build_li:
+        return etree, lnz, lp, np.empty(0, dtype=np.int64)
+
+    lnnz = int(lp[n])
+    li = np.empty(lnnz, dtype=np.int64)
+    if np.all(bs == bs[0]):
+        d = int(bs[0])
+        if lnnz > 0:
+            off_rows_2d = bli[:, None] * d + np.arange(d, dtype=np.int64)[None, :]
+            if d == 1:
+                li[:] = bli
+            else:
+                off_flat = off_rows_2d.reshape(-1)
+                blp_sc = blp * d
+                for k in range(v_cnt):
+                    c0 = k * d
+                    os_, oe = int(blp_sc[k]), int(blp_sc[k + 1])
+                    off_slice = off_flat[os_:oe]
+                    for c in range(d):
+                        p0 = int(lp[c0 + c])
+                        rem = d - 1 - c
+                        if rem > 0:
+                            li[p0 : p0 + rem] = np.arange(c0 + c + 1, c0 + d, dtype=np.int64)
+                        if oe > os_:
+                            li[p0 + rem : p0 + rem + (oe - os_)] = off_slice
+    else:
+        for k in range(v_cnt):
+            c0, dk = int(offs[k]), int(bs[k])
+            ps, pe = int(blp[k]), int(blp[k + 1])
+            off_parts = [
+                np.arange(int(offs[int(r)]), int(offs[int(r) + 1]), dtype=np.int64)
+                for r in bli[ps:pe]
+            ]
+            off_arr = np.concatenate(off_parts) if off_parts else np.empty(0, dtype=np.int64)
+            for c in range(dk):
+                p0 = int(lp[c0 + c])
+                rem = dk - 1 - c
+                if rem > 0:
+                    li[p0 : p0 + rem] = np.arange(c0 + c + 1, c0 + dk, dtype=np.int64)
+                if off_arr.size > 0:
+                    li[p0 + rem : p0 + rem + off_arr.size] = off_arr
+    return etree, lnz, lp, li
 
 
 def qdldl_symbolic(
@@ -137,7 +261,7 @@ def analyze_block_sparse_pattern(
     )
     v_adj.sum_duplicates()
     bperm = (
-        np.asarray(reverse_cuthill_mckee(v_adj, symmetric_mode=True), dtype=np.int64)
+        compute_fill_reducing_perm(v_adj)
         if (use_rcm and v_cnt > 1)
         else np.arange(v_cnt, dtype=np.int64)
     )
@@ -170,6 +294,8 @@ def analyze_block_sparse_pattern(
 
 __all__ = [
     "BlockSymbolicFactor",
+    "compute_fill_reducing_perm",
+    "expand_block_symbolic_to_scalar",
     "qdldl_symbolic",
     "detect_banded_half_bandwidth",
     "analyze_block_sparse_pattern",

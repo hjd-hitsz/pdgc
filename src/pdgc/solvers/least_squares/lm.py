@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 from scipy import sparse as sp_sparse
 
+from ...exceptions import PDGCCompileError
 from ...typing.shapes import SymDim
 from ..base import Solver, SolverOptions, SolverResult, SolverStatus
 from ..linear.base import LinearSolver
@@ -40,6 +41,9 @@ class LevenbergMarquardt(Solver):
         jvp_fun: Callable[..., Any] | None = None,
         vjp_fun: Callable[..., Any] | None = None,
         linear_solver: str | LinearSolver = "dense",
+        damping: str = "diagonal",
+        retract_fn: Callable[[Any, Any], Any] | None = None,
+        tangent_dim: int | Sequence[int] | None = None,
         tau: float = 1e-3,
         min_damping: float = 1e-12,
         max_damping: float = 1e16,
@@ -75,10 +79,15 @@ class LevenbergMarquardt(Solver):
             "qdldl",
         ):
             raise ValueError(f"Unsupported linear_solver: {linear_solver!r}")
+        if damping not in ("diagonal", "identity"):
+            raise ValueError(f"Unsupported damping mode: {damping!r}")
         self.jac_fun = jac_fun
         self.jvp_fun = jvp_fun
         self.vjp_fun = vjp_fun
         self.linear_solver = linear_solver
+        self.damping = damping
+        self.retract_fn = retract_fn
+        self.tangent_dim = tangent_dim
         self.tau = float(tau)
         self.min_damping = float(min_damping)
         self.max_damping = float(max_damping)
@@ -110,10 +119,20 @@ class LevenbergMarquardt(Solver):
             required_oracles=oracles,
             oracle_compiler=self.oracle_compiler,
             has_bounds=self.bounds is not None,
-            extra_key=(mode,),
+            extra_key=(
+                mode,
+                self.damping,
+                id(self.retract_fn) if self.retract_fn is not None else None,
+                tuple(self.tangent_dim)
+                if isinstance(self.tangent_dim, Sequence)
+                else self.tangent_dim,
+            ),
             use_default_compiler=use_default,
             solver_config={
                 "linear_solver": mode,
+                "damping": self.damping,
+                "retract_fn": self.retract_fn,
+                "tangent_dim": self.tangent_dim,
                 "tau": self.tau,
                 "min_damping": self.min_damping,
                 "max_damping": self.max_damping,
@@ -134,6 +153,8 @@ class LevenbergMarquardt(Solver):
         )
         if native is not None:
             return native
+        if self.retract_fn is not None:
+            raise PDGCCompileError("retract_fn requires native fused sparse LLVM execution")
 
         oracle = ResidualOracle(
             plan,
@@ -182,8 +203,13 @@ class LevenbergMarquardt(Solver):
                 oracle.python_callbacks, oracle.ffi_calls, em,
             )
 
+        use_diag = self.damping == "diagonal"
         max_diag = float(np.max(diag)) if (diag is not None and diag.size > 0) else 1.0
-        mu = max(self.min_damping, self.tau * (max_diag if max_diag > 0.0 else 1.0))
+        mu = (
+            max(self.min_damping, self.tau)
+            if use_diag
+            else max(self.min_damping, self.tau * (max_diag if max_diag > 0.0 else 1.0))
+        )
         nu = 2.0
         eye_dense = np.eye(n, dtype=dt) if mode == "dense" else None
         eye_sparse = sp_sparse.eye(n, format="csc", dtype=dt.type) if mode == "sparse" else None
@@ -211,6 +237,11 @@ class LevenbergMarquardt(Solver):
 
             accepted = False
             step_small = False
+            d_scale = (
+                np.clip(diag, 1e-6, 1e32).astype(dt, copy=False)
+                if (use_diag and diag is not None and diag.size == n)
+                else np.ones(n, dtype=dt)
+            )
             free_idx: np.ndarray | None = None
             if bounds_flat is not None:
                 lb_b, ub_b = bounds_flat
@@ -224,8 +255,9 @@ class LevenbergMarquardt(Solver):
                     p = np.zeros(n, dtype=dt)
                     if nf > 0:
                         g_f = grad[free_idx]
+                        df_s = d_scale[free_idx]
                         if mode == "dense" or not isinstance(self.linear_solver, str):
-                            h_ff = h_mat[np.ix_(free_idx, free_idx)] + mu * np.eye(nf, dtype=dt)
+                            h_ff = h_mat[np.ix_(free_idx, free_idx)] + np.diag(mu * df_s)
                             lin = (
                                 dense_solver.solve(h_ff, -g_f)
                                 if isinstance(self.linear_solver, str)
@@ -234,7 +266,7 @@ class LevenbergMarquardt(Solver):
                         elif mode == "sparse":
                             h_ff_sp = (
                                 h_mat[free_idx, :][:, free_idx]
-                                + mu * sp_sparse.eye(nf, format="csc", dtype=dt.type)
+                                + sp_sparse.diags(mu * df_s, format="csc", dtype=dt.type)
                             ).tocsc()
                             lin = sparse_solver.solve(h_ff_sp, -g_f)
                         else:
@@ -243,17 +275,19 @@ class LevenbergMarquardt(Solver):
                                 v_f: np.ndarray,
                                 idx: np.ndarray = free_idx,
                                 op: Any = h_mat,
+                                ds: np.ndarray = df_s,
+                                m: float = mu,
                             ) -> np.ndarray:
                                 full = np.zeros(n, dtype=dt)
                                 full[idx] = v_f
                                 out = np.asarray(op(full), dtype=dt).reshape(n)
-                                return out[idx]
+                                return out[idx] + m * ds * v_f
 
-                            cg = CGLinearSolver(damping=mu)
+                            cg = CGLinearSolver(damping=0.0)
                             precond = (
                                 (
-                                    lambda v, d=diag[free_idx], m=mu: v
-                                    / np.maximum(d + m, 1e-8)
+                                    lambda v, d=diag[free_idx], ds=df_s, m=mu: v
+                                    / np.maximum(d + m * ds, 1e-8)
                                 )
                                 if diag is not None
                                 else None
@@ -269,19 +303,35 @@ class LevenbergMarquardt(Solver):
                 elif isinstance(self.linear_solver, str):
                     if mode == "dense":
                         assert eye_dense is not None
-                        lin = dense_solver.solve(h_mat + mu * eye_dense, -grad)
+                        h_reg = h_mat + (np.diag(mu * d_scale) if use_diag else mu * eye_dense)
+                        lin = dense_solver.solve(h_reg, -grad)
                     elif mode == "sparse":
                         assert eye_sparse is not None
-                        lin = sparse_solver.solve((h_mat + mu * eye_sparse).tocsc(), -grad)
+                        d_sp = (
+                            sp_sparse.diags(mu * d_scale, format="csc", dtype=dt.type)
+                            if use_diag
+                            else mu * eye_sparse
+                        )
+                        lin = sparse_solver.solve((h_mat + d_sp).tocsc(), -grad)
                     else:
-                        cg = CGLinearSolver(damping=mu)
+                        if use_diag:
+                            cg = CGLinearSolver(damping=0.0)
+                            op_reg = lambda v, op=h_mat, ds=d_scale, m=mu: (
+                                np.asarray(op(v), dtype=dt).reshape(n) + m * ds * v
+                            )
+                        else:
+                            cg = CGLinearSolver(damping=mu)
+                            op_reg = h_mat
                         precond = (
-                            (lambda v, d=diag, m=mu: v / np.maximum(d + m, 1e-8))
+                            (
+                                lambda v, d=diag, ds=d_scale, m=mu: v
+                                / np.maximum(d + m * ds, 1e-8)
+                            )
                             if diag is not None
                             else None
                         )
                         lin = cg.solve(
-                            h_mat,
+                            op_reg,
                             -grad,
                             tol=self.cg_tol,
                             max_iter=self.cg_max_iter,
@@ -290,7 +340,8 @@ class LevenbergMarquardt(Solver):
                     p = lin.solution
                 else:
                     assert eye_dense is not None
-                    lin = self.linear_solver.solve(h_mat + mu * eye_dense, -grad)
+                    h_reg = h_mat + (np.diag(mu * d_scale) if use_diag else mu * eye_dense)
+                    lin = self.linear_solver.solve(h_reg, -grad)
                     p = lin.solution
 
                 if not np.all(np.isfinite(p)):
@@ -311,7 +362,7 @@ class LevenbergMarquardt(Solver):
                 else:
                     x_trial = x + p
                     step = p
-                    pred = 0.5 * float(np.dot(p, mu * p - grad))
+                    pred = 0.5 * float(np.dot(p, mu * d_scale * p - grad))
 
                 step_norm = float(np.linalg.norm(step))
                 if step_norm <= self.options.xtol * (float(np.linalg.norm(x)) + self.options.xtol):
@@ -324,6 +375,7 @@ class LevenbergMarquardt(Solver):
                 if np.isfinite(f_trial) and pred > 0.0 and actual > 0.0:
                     gain = actual / pred
                     f_drop = abs(f_val - f_trial)
+                    f_prev = f_val
                     x = x_trial
                     r_vec, grad, h_op, diag = oracle.normal_equations(x, mode)
                     f_val = 0.5 * float(np.dot(r_vec, r_vec))
@@ -331,7 +383,9 @@ class LevenbergMarquardt(Solver):
                     mu = max(self.min_damping, mu * factor)
                     nu = 2.0
                     accepted = True
-                    if f_drop <= self.options.ftol * max(1.0, abs(f_val)) and step_norm <= 1e-6:
+                    if self.options.ftol > 0.0 and f_drop <= self.options.ftol * max(
+                        1.0, abs(f_prev)
+                    ):
                         step_small = True
                     break
 

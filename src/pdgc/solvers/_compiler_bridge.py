@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import numpy as np
+
 from ..compiler.autodiff import (
     hvp_graph,
     jacfwd_graph,
@@ -13,6 +15,7 @@ from ..compiler.ir.kernel_ir import KernelIR
 from ..compiler.ir.tensor_ir import TensorOp, TracedProgram
 from ..compiler.passes import optimize_and_lower
 from ..compiler.passes.sparse_pattern import (
+    RetractSpec,
     build_sparse_cost_kernel_ir,
     build_sparse_gn_kernel_ir,
     discover_sparse_gn_structure,
@@ -20,6 +23,7 @@ from ..compiler.passes.sparse_pattern import (
 from ..compiler.runtime.abi import CompiledKernel, OracleBundle
 from ..exceptions import PDGCCompileError, PDGCShapeError
 from ..frontend.tracer.trace import trace_function
+from ..typing.pytree import tree_flatten, tree_unflatten
 from ..typing.shapes import HybridShape, SymDim
 from ._bridge_constrained import compile_constrained, resolved_bundle_layout
 from ._bridge_graphs import (
@@ -296,6 +300,8 @@ def _compile_least_squares(
     r_ids = program.output_ids
     lin_name = str(cfg.get("linear_solver", "dense"))
     solver_mode = 0 if request.solver_name == "levenberg_marquardt" else 1
+    use_diag_damp = solver_mode == 0 and str(cfg.get("damping", "diagonal")) == "diagonal"
+    damping_mode = 1 if use_diag_damp else 0
     tau = float(cfg.get("tau", 1e-3)) if solver_mode == 0 else float(cfg.get("damping", 1e-8))
     max_inner = int(cfg.get("max_inner_steps", 20))
 
@@ -304,18 +310,73 @@ def _compile_least_squares(
     gn_ir: KernelIR | None = None
 
     if backend == "llvm" and not request.has_bounds and lin_name != "custom":
-        plan = discover_sparse_gn_structure(program.graph, r_ids, len(layout.blocks))
+        retract_fn = cfg.get("retract_fn")
+        raw_td = cfg.get("tangent_dim")
+        leaf_tdims: tuple[int, ...] | None = None
+        if retract_fn is not None:
+            if raw_td is None:
+                leaf_tdims = tuple(blk.shape.inner_size for blk in layout.blocks)
+            elif isinstance(raw_td, int):
+                if len(layout.blocks) != 1:
+                    raise ValueError("tangent_dim must match number of decision leaves")
+                leaf_tdims = (int(raw_td),)
+            else:
+                leaf_tdims = tuple(int(t) for t in raw_td)
+                if len(leaf_tdims) != len(layout.blocks):
+                    raise ValueError("tangent_dim length must match decision leaves")
+        plan = discover_sparse_gn_structure(
+            program.graph, r_ids, len(layout.blocks), leaf_tangent_dims=leaf_tdims
+        )
         if plan is not None:
+            retract_spec: RetractSpec | None = None
+            retract_ir: KernelIR | None = None
+            if retract_fn is not None:
+                assert leaf_tdims is not None
+                s_leaves, treedef = tree_flatten(request.sample_params)
+                s_arrs = tuple(np.asarray(lf) for lf in s_leaves)
+                d_arrs = tuple(
+                    np.zeros((arr.shape[0], td), dtype=arr.dtype)
+                    for arr, td in zip(s_arrs, leaf_tdims)
+                )
+                n_lf = len(s_arrs)
+
+                def _flat_retract(*flat_args: object) -> object:
+                    xs_in = tree_unflatten(treedef, list(flat_args[:n_lf]))
+                    ds_in = tree_unflatten(treedef, list(flat_args[n_lf:]))
+                    return retract_fn(xs_in, ds_in)
+
+                r_dyn: dict[int | str, dict[int, SymDim]] = {}
+                for lf_i, v_sym in enumerate(plan.leaf_vertex_dims):
+                    r_dyn[lf_i] = {0: v_sym}
+                    r_dyn[n_lf + lf_i] = {0: v_sym}
+                r_prog = trace_function(
+                    _flat_retract,
+                    (*s_arrs, *d_arrs),
+                    argnums=tuple(range(2 * n_lf)),
+                    dynamic_axes=r_dyn,
+                )
+                retract_ir = optimize_and_lower(
+                    r_prog.graph, r_prog.output_ids, name=f"{request.solver_name}_retract"
+                )
+                retract_spec = RetractSpec(retract_fn, trace_function, s_arrs, leaf_tdims, treedef)
             try:
-                sp_gn_ir = build_sparse_gn_kernel_ir(plan, name=f"{request.solver_name}_sp_gn")
+                sp_gn_ir = build_sparse_gn_kernel_ir(
+                    plan, name=f"{request.solver_name}_sp_gn", retract_spec=retract_spec
+                )
                 sp_cost_ir = build_sparse_cost_kernel_ir(plan, name=f"{request.solver_name}_sp_c")
             except PDGCCompileError:
                 sp_gn_ir = sp_cost_ir = None
+            retract_ok = retract_ir is None or (
+                sp_gn_ir is not None
+                and not has_python_custom_op(retract_ir)
+                and set(retract_ir.sym_dims) <= set(sp_gn_ir.sym_dims)
+            )
             if (
                 sp_gn_ir is not None
                 and sp_cost_ir is not None
                 and not has_python_custom_op(sp_gn_ir)
                 and not has_python_custom_op(sp_cost_ir)
+                and retract_ok
                 and len(sp_cost_ir.inputs) == len(plan.orig_inputs)
                 and set(sp_cost_ir.sym_dims) <= set(sp_gn_ir.sym_dims)
             ):
@@ -327,6 +388,8 @@ def _compile_least_squares(
                     solver_mode=solver_mode,
                     lin_mode=1 if lin_name == "cg" else 0,
                     tau=tau,
+                    damping_mode=damping_mode,
+                    retract_ir=retract_ir,
                     max_inner_steps=max_inner,
                     cg_max_iter=cfg.get("cg_max_iter"),
                     cg_tol=float(cfg.get("cg_tol", 1e-6)),

@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 from scipy import sparse as sp_sparse
 
+from ...exceptions import PDGCCompileError
 from ...typing.shapes import SymDim
 from ..base import Solver, SolverOptions, SolverResult, SolverStatus
 from ..line_search.backtracking import armijo_backtracking
@@ -41,6 +42,8 @@ class GaussNewton(Solver):
         jvp_fun: Callable[..., Any] | None = None,
         vjp_fun: Callable[..., Any] | None = None,
         linear_solver: str | LinearSolver = "dense",
+        retract_fn: Callable[[Any, Any], Any] | None = None,
+        tangent_dim: int | Sequence[int] | None = None,
         damping: float = 1e-8,
         c1: float = 1e-4,
         cg_tol: float = 1e-6,
@@ -78,6 +81,8 @@ class GaussNewton(Solver):
         self.jvp_fun = jvp_fun
         self.vjp_fun = vjp_fun
         self.linear_solver = linear_solver
+        self.retract_fn = retract_fn
+        self.tangent_dim = tangent_dim
         self.damping = float(damping)
         self.c1 = float(c1)
         self.cg_tol = float(cg_tol)
@@ -107,10 +112,18 @@ class GaussNewton(Solver):
             required_oracles=oracles,
             oracle_compiler=self.oracle_compiler,
             has_bounds=self.bounds is not None,
-            extra_key=(mode,),
+            extra_key=(
+                mode,
+                id(self.retract_fn) if self.retract_fn is not None else None,
+                tuple(self.tangent_dim)
+                if isinstance(self.tangent_dim, Sequence)
+                else self.tangent_dim,
+            ),
             use_default_compiler=use_default,
             solver_config={
                 "linear_solver": mode,
+                "retract_fn": self.retract_fn,
+                "tangent_dim": self.tangent_dim,
                 "damping": self.damping,
                 "cg_tol": self.cg_tol,
                 "cg_max_iter": self.cg_max_iter,
@@ -127,6 +140,8 @@ class GaussNewton(Solver):
         )
         if native is not None:
             return native
+        if self.retract_fn is not None:
+            raise PDGCCompileError("retract_fn requires native fused sparse LLVM execution")
 
         oracle = ResidualOracle(
             plan,

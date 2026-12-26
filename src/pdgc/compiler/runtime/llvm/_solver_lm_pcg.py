@@ -430,7 +430,148 @@ def emit_lm_dense_module(
     return module
 
 
+def emit_csc_sym_spmv_diag_fn(
+    module: ir.Module,
+    dtype: np.dtype,
+    fn_name: str = "__csc_sym_spmv_diag",
+    *,
+    internal: bool = True,
+) -> ir.Function:
+    ty, i64 = dtype_to_llvm(dtype), ir.IntType(64)
+    i64p, tp = i64.as_pointer(), ty.as_pointer()
+    fnty = ir.FunctionType(ir.VoidType(), [i64, i64p, i64p, tp, tp, tp, tp])
+    fn = ir.Function(module, fnty, name=fn_name)
+    if internal:
+        fn.linkage = "internal"
+    n_val, ap_p, ai_p, ax_p, shift_p, x_p, y_p = fn.args
+    b: Any = ir.IRBuilder(fn.append_basic_block("entry"))
+    zero_f, z0, z1 = llvm_const(dtype, 0.0), ir.Constant(i64, 0), ir.Constant(i64, 1)
+    emit_vec_fill(b, y_p, zero_f, n_val, "spmv_z")
+    pre = b.block
+    jc, jb, pc, pb, pdg, pof, pnx, jst, dn = (
+        fn.append_basic_block(s) for s in ("jc", "jb", "pc", "pb", "dg", "of", "nx", "st", "dn")
+    )
+    b.branch(jc)
+    b.position_at_end(jc)
+    jv = b.phi(i64)
+    jv.add_incoming(z0, pre)
+    b.cbranch(b.icmp_signed("<", jv, n_val), jb, dn)
+    b.position_at_end(jb)
+    xj = b.load(b.gep(x_p, [jv]))
+    shj = b.load(b.gep(shift_p, [jv]))
+    ps, pe = b.load(b.gep(ap_p, [jv])), b.load(b.gep(ap_p, [b.add(jv, z1)]))
+    b.branch(pc)
+    b.position_at_end(pc)
+    pv, acc = b.phi(i64), b.phi(ty)
+    pv.add_incoming(ps, jb)
+    acc.add_incoming(zero_f, jb)
+    b.cbranch(b.icmp_signed("<", pv, pe), pb, jst)
+    b.position_at_end(pb)
+    ri, av = b.load(b.gep(ai_p, [pv])), b.load(b.gep(ax_p, [pv]))
+    b.cbranch(b.icmp_signed("==", ri, jv), pdg, pof)
+    b.position_at_end(pdg)
+    acc_d = b.fadd(acc, b.fmul(b.fadd(av, shj), xj))
+    b.branch(pnx)
+    b.position_at_end(pof)
+    yp = b.gep(y_p, [ri])
+    b.store(b.fadd(b.load(yp), b.fmul(av, xj)), yp)
+    acc_o = b.fadd(acc, b.fmul(av, b.load(b.gep(x_p, [ri]))))
+    b.branch(pnx)
+    b.position_at_end(pnx)
+    acc_n = b.phi(ty)
+    acc_n.add_incoming(acc_d, pdg)
+    acc_n.add_incoming(acc_o, pof)
+    pv.add_incoming(b.add(pv, z1), pnx)
+    acc.add_incoming(acc_n, pnx)
+    b.branch(pc)
+    b.position_at_end(jst)
+    yjp = b.gep(y_p, [jv])
+    b.store(b.fadd(b.load(yjp), acc), yjp)
+    jv.add_incoming(b.add(jv, z1), jst)
+    b.branch(jc)
+    b.position_at_end(dn)
+    b.ret_void()
+    return fn
+
+
+def emit_csc_sym_pcg_diag_fn(
+    module: ir.Module,
+    dtype: np.dtype,
+    spmv_fn: ir.Function,
+    fn_name: str = "__csc_sym_pcg_diag",
+    *,
+    internal: bool = True,
+) -> ir.Function:
+    ty, i32, i64 = dtype_to_llvm(dtype), ir.IntType(32), ir.IntType(64)
+    i64p, tp = i64.as_pointer(), ty.as_pointer()
+    fnty = ir.FunctionType(i32, [i64, i64p, i64p, tp, i64p, tp, tp, tp, tp, tp, tp, i32, ty])
+    fn = ir.Function(module, fnty, name=fn_name)
+    if internal:
+        fn.linkage = "internal"
+    n_val, ap_p, ai_p, ax_p, dpos_p, shift_p, x_p, r_p, p_p, z_p, apv_p, max_it, rtol = fn.args
+    b: Any = ir.IRBuilder(fn.append_basic_block("entry"))
+    rz_a = b.alloca(ty)
+    z0, z1 = ir.Constant(i64, 0), ir.Constant(i64, 1)
+    sqrt_fn = module.declare_intrinsic("llvm.sqrt", [ty])
+    max_fn = module.declare_intrinsic("llvm.maxnum", [ty], ir.FunctionType(ty, [ty, ty]))
+    emit_vec_copy(b, x_p, r_p, n_val, "pcgd_r0")
+    emit_vec_fill(b, x_p, llvm_const(dtype, 0.0), n_val, "pcgd_x0")
+    r0_n = b.call(sqrt_fn, [emit_vec_dot(b, r_p, r_p, n_val, dtype, "pcgd_rn0")])
+    tol_v, max64 = b.fmul(rtol, r0_n), b.sext(max_it, i64)
+    done_ok, lc, pc, pb, pd, p_init, p_upd, lstep, lpos = (
+        fn.append_basic_block(s) for s in ("ok", "lc", "pc", "pb", "pd", "pi", "pu", "ls", "lp")
+    )
+    pre_k = b.block
+    b.cbranch(b.fcmp_ordered("<=", r0_n, llvm_const(dtype, 1e-30)), done_ok, lc)
+    b.position_at_end(lc)
+    kv = b.phi(i64)
+    kv.add_incoming(z0, pre_k)
+    b.cbranch(b.icmp_signed("<", kv, max64), pc, done_ok)
+    b.position_at_end(pc)
+    iv = b.phi(i64)
+    iv.add_incoming(z0, lc)
+    b.cbranch(b.icmp_signed("<", iv, n_val), pb, pd)
+    b.position_at_end(pb)
+    dv = b.fadd(
+        b.load(b.gep(ax_p, [b.load(b.gep(dpos_p, [iv]))])),
+        b.load(b.gep(shift_p, [iv])),
+    )
+    den = b.call(max_fn, [dv, llvm_const(dtype, 1e-12)])
+    b.store(b.fdiv(b.load(b.gep(r_p, [iv])), den), b.gep(z_p, [iv]))
+    iv.add_incoming(b.add(iv, z1), pb)
+    b.branch(pc)
+    b.position_at_end(pd)
+    rz_new = emit_vec_dot(b, r_p, z_p, n_val, dtype, "pcgd_rz")
+    b.cbranch(b.icmp_signed("==", kv, z0), p_init, p_upd)
+    b.position_at_end(p_init)
+    emit_vec_copy(b, z_p, p_p, n_val, "pcgd_p0")
+    b.branch(lstep)
+    b.position_at_end(p_upd)
+    emit_vec_scale(b, p_p, p_p, b.fdiv(rz_new, b.load(rz_a)), n_val, "pcgd_ps")
+    emit_vec_axpy(b, p_p, llvm_const(dtype, 1.0), z_p, n_val, "pcgd_pa")
+    b.branch(lstep)
+    b.position_at_end(lstep)
+    b.store(rz_new, rz_a)
+    b.call(spmv_fn, [n_val, ap_p, ai_p, ax_p, shift_p, p_p, apv_p])
+    pap = emit_vec_dot(b, p_p, apv_p, n_val, dtype, "pcgd_pap")
+    ok_p = b.and_(
+        emit_is_finite(b, module, pap, dtype), b.fcmp_ordered(">", pap, llvm_const(dtype, 1e-30))
+    )
+    b.cbranch(ok_p, lpos, done_ok)
+    b.position_at_end(lpos)
+    alpha = b.fdiv(rz_new, pap)
+    emit_vec_axpy(b, x_p, alpha, p_p, n_val, "pcgd_x")
+    emit_vec_axpy(b, r_p, b.fneg(alpha), apv_p, n_val, "pcgd_r")
+    rn = b.call(sqrt_fn, [emit_vec_dot(b, r_p, r_p, n_val, dtype, "pcgd_rn")])
+    kv.add_incoming(b.add(kv, z1), b.block)
+    b.cbranch(b.fcmp_ordered("<=", rn, tol_v), done_ok, lc)
+    b.position_at_end(done_ok)
+    b.ret(ir.Constant(i32, 0))
+    return fn
+
+
 __all__ = [
-    "emit_csc_sym_spmv_fn", "emit_csc_sym_pcg_fn", "lm_dense_workspace_bytes",
-    "emit_lm_dense_module",
+    "emit_csc_sym_spmv_fn", "emit_csc_sym_pcg_fn",
+    "emit_csc_sym_spmv_diag_fn", "emit_csc_sym_pcg_diag_fn",
+    "lm_dense_workspace_bytes", "emit_lm_dense_module",
 ]

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
 from scipy import sparse as sp_sparse
-from scipy.sparse.csgraph import reverse_cuthill_mckee
 
 from ...exceptions import PDGCBoundsError
 from ...typing.dtypes import is_int_dtype
@@ -24,7 +24,9 @@ from ..ir.tensor_ir import (
 from ._block_symbolic import (
     BlockSymbolicFactor,
     analyze_block_sparse_pattern,
+    compute_fill_reducing_perm,
     detect_banded_half_bandwidth,
+    expand_block_symbolic_to_scalar,
     qdldl_symbolic,
 )
 
@@ -52,6 +54,7 @@ class SymbolicSparseFactor:
     Lp: np.ndarray
     Li: np.ndarray
     scatter_maps: tuple[np.ndarray, ...]
+    block_factor: BlockSymbolicFactor | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,7 @@ class SparseVarAccess:
     const_index: int
     width: int
     offset: int
+    leaf_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -94,6 +98,20 @@ class SparseGNPlan:
     terms: tuple[SparseResidualTerm, ...]
     h_len_sym: SymDim
     uses_sink: bool
+    leaf_node_ids: tuple[int, ...] = ()
+    leaf_vertex_dims: tuple[SymDim, ...] = ()
+    leaf_state_shapes: tuple[HybridShape, ...] = ()
+    leaf_block_sizes: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.leaf_node_ids:
+            object.__setattr__(self, "leaf_node_ids", (self.x_node_id,))
+        if not self.leaf_vertex_dims:
+            object.__setattr__(self, "leaf_vertex_dims", (self.vertex_dim,))
+        if not self.leaf_state_shapes:
+            object.__setattr__(self, "leaf_state_shapes", (self.x_shape,))
+        if not self.leaf_block_sizes:
+            object.__setattr__(self, "leaf_block_sizes", (self.block_size,))
 
     def active_terms(self) -> tuple[SparseResidualTerm, ...]:
         return tuple(t for t in self.terms if t.local_dim > 0)
@@ -105,36 +123,60 @@ class SparseGNPlan:
         *,
         use_rcm: bool = True,
     ) -> SymbolicSparseFactor:
-        v_cnt = int(dim_values[self.vertex_dim])
+        n_leaves = len(self.leaf_node_ids)
+        g_blk = math.gcd(*self.leaf_block_sizes)
+        mults = tuple(d // g_blk for d in self.leaf_block_sizes)
+        v_counts = tuple(int(dim_values[s]) for s in self.leaf_vertex_dims)
+        sub_offs: list[int] = []
+        cur_sub = 0
+        for vc, ml in zip(v_counts, mults):
+            sub_offs.append(cur_sub)
+            cur_sub += vc * ml
+        v_tot_sub = cur_sub
+
         t_indices: list[SparseTermIndices] = []
         for term in self.active_terms():
             e_cnt = 1 if term.batch_dim is None else int(dim_values[term.batch_dim])
             cols: list[np.ndarray] = []
             for acc in term.accesses:
+                lf = acc.leaf_index
+                vc = v_counts[lf]
+                ml = mults[lf]
+                off_l = sub_offs[lf]
                 if acc.kind == "direct":
-                    cols.append(np.arange(v_cnt, dtype=np.int64)[:, None])
+                    raw_idx = np.arange(vc, dtype=np.int64)[:, None]
                 elif acc.kind == "gather" and acc.idx_kind == "input":
                     assert acc.idx_input_pos is not None
-                    arr = np.asarray(extra_args[acc.idx_input_pos - 1], dtype=np.int64)
-                    cols.append(arr.reshape(e_cnt, acc.num_blocks))
+                    arr = np.asarray(extra_args[acc.idx_input_pos - n_leaves], dtype=np.int64)
+                    raw_idx = arr.reshape(e_cnt, acc.num_blocks)
                 elif acc.kind == "gather":
                     use_abs = acc.idx_kind == "const" and acc.const_index >= 0
-                    val = acc.const_index if use_abs else v_cnt + acc.const_index
-                    cols.append(np.full((e_cnt, 1), val, dtype=np.int64))
+                    val = acc.const_index if use_abs else vc + acc.const_index
+                    raw_idx = np.full((e_cnt, 1), val, dtype=np.int64)
                 else:
                     assert acc.idx_input_pos is not None
-                    base = np.asarray(extra_args[acc.idx_input_pos - 1], dtype=np.int64).reshape(
-                        e_cnt, 1
-                    )
+                    base = np.asarray(
+                        extra_args[acc.idx_input_pos - n_leaves], dtype=np.int64
+                    ).reshape(e_cnt, 1)
                     offs = np.arange(acc.offset, acc.offset + acc.width, dtype=np.int64)[None, :]
-                    cols.append(base + offs)
+                    raw_idx = base + offs
+                if raw_idx.size > 0 and (int(raw_idx.min()) < 0 or int(raw_idx.max()) >= vc):
+                    raise PDGCBoundsError(f"Block index out of range [0, {vc})")
+                if ml == 1:
+                    cols.append(raw_idx + off_l)
+                else:
+                    sub_offs_arr = np.arange(ml, dtype=np.int64)[None, None, :]
+                    sub_arr = (off_l + raw_idx[:, :, None] * ml + sub_offs_arr).reshape(
+                        e_cnt, acc.num_blocks * ml
+                    )
+                    cols.append(sub_arr)
             bi = (
                 np.concatenate(cols, axis=1)
                 if e_cnt > 0
-                else np.empty((0, term.local_dim // self.block_size), dtype=np.int64)
+                else np.empty((0, term.local_dim // g_blk), dtype=np.int64)
             )
             t_indices.append(SparseTermIndices(bi, term.batch_dim is None, term.self_loop_pairs))
-        return analyze_sparse_pattern(v_cnt, self.block_size, t_indices, use_rcm=use_rcm)
+        return analyze_sparse_pattern(v_tot_sub, g_blk, t_indices, use_rcm=use_rcm)
 
 
 def match_index_expr(
@@ -204,9 +246,12 @@ def analyze_sparse_pattern(
             )
             for t in terms
         )
+        empty_bf = BlockSymbolicFactor(
+            0, d_x, 0, 0, e64, e64, ap0.copy(), e64, e64, e64, e64, ap0.copy(), e64
+        )
         return SymbolicSparseFactor(
             0, 0, 0, 1 if uses_sink else 0, e64, e64, ap0, e64, e64, e64, e64, ap0.copy(), e64,
-            smaps,
+            smaps, empty_bf,
         )
 
     row_parts: list[np.ndarray] = [np.arange(v_cnt, dtype=np.int64)]
@@ -230,7 +275,7 @@ def analyze_sparse_pattern(
     )
     v_adj.sum_duplicates()
     v_perm = (
-        np.asarray(reverse_cuthill_mckee(v_adj, symmetric_mode=True), dtype=np.int64)
+        compute_fill_reducing_perm(v_adj)
         if (use_rcm and v_cnt > 1)
         else np.arange(v_cnt, dtype=np.int64)
     )
@@ -241,7 +286,19 @@ def analyze_sparse_pattern(
     inv_perm = np.empty(n, dtype=np.int64)
     inv_perm[perm] = np.arange(n, dtype=np.int64)
 
-    upper_coo = sp_sparse.triu(v_adj[v_perm, :][:, v_perm], format="coo")
+    upper_csc = sp_sparse.csc_matrix(sp_sparse.triu(v_adj[v_perm, :][:, v_perm], format="csc"))
+    upper_csc.sum_duplicates()
+    upper_csc.sort_indices()
+    bap = upper_csc.indptr.astype(np.int64)
+    bai = upper_csc.indices.astype(np.int64)
+    bdiag_pos = bap[1:] - 1
+    betree, blnz, blp, bli = qdldl_symbolic(v_cnt, bap, bai)
+    blk_fac = BlockSymbolicFactor(
+        v_cnt, d_x, int(bai.size), int(blp[v_cnt]), v_perm, v_inv, bap, bai, bdiag_pos,
+        betree, blnz, blp, bli,
+    )
+
+    upper_coo = upper_csc.tocoo()
     rb, cb = upper_coo.row.astype(np.int64), upper_coo.col.astype(np.int64)
     dmask = rb == cb
     key_parts: list[np.ndarray] = []
@@ -265,7 +322,9 @@ def analyze_sparse_pattern(
     ap[0] = 0
     np.cumsum(np.bincount(keys // n, minlength=n), out=ap[1:])
     diag_pos = ap[1:] - 1
-    etree, lnz, lp, li = qdldl_symbolic(n, ap, ai)
+    etree, lnz, lp, li = expand_block_symbolic_to_scalar(
+        np.full(v_cnt, d_x, dtype=np.int64), betree, blp, bli, build_li=False
+    )
     h_buf_size = nnz + 1 if uses_sink else nnz
 
     out_smaps: list[np.ndarray] = []
@@ -291,7 +350,7 @@ def analyze_sparse_pattern(
 
     return SymbolicSparseFactor(
         n, nnz, int(lp[n]), h_buf_size, perm, inv_perm, ap, ai, diag_pos, etree, lnz, lp, li,
-        tuple(out_smaps),
+        tuple(out_smaps), blk_fac,
     )
 
 
@@ -312,7 +371,7 @@ def analyze_csc_matrix(
     sym_pat = (csc + csc.T).tocsc()
     sym_pat.sum_duplicates()
     perm = (
-        np.asarray(reverse_cuthill_mckee(sym_pat, symmetric_mode=True), dtype=np.int64)
+        compute_fill_reducing_perm(sym_pat)
         if (use_rcm and n > 1)
         else np.arange(n, dtype=np.int64)
     )

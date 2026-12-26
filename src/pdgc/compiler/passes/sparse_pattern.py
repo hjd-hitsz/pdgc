@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
@@ -15,6 +16,12 @@ from ..autodiff._shape_ops import clone_tensor_graph
 from ..ir import kernel_ir as kir
 from ..ir import tensor_ir as tir
 from . import _sparse_symbolic as _ss
+from ._sparse_retract import (
+    RetractSpec,
+    substitute_inputs_with_zero,
+    topo_sort_tensor_graph,
+    trace_and_splice_retract,
+)
 from ._sparse_symbolic import (
     SparseGNPlan,
     SparseResidualTerm,
@@ -29,28 +36,54 @@ from .pipeline import optimize_and_lower
 
 
 def discover_sparse_gn_structure(
-    r_graph: tir.TensorGraph, output_ids: Sequence[int], n_decision_leaves: int = 1
+    r_graph: tir.TensorGraph,
+    output_ids: Sequence[int],
+    n_decision_leaves: int = 1,
+    *,
+    leaf_tangent_dims: Sequence[int] | None = None,
 ) -> SparseGNPlan | None:
-    if n_decision_leaves != 1 or not output_ids:
+    if n_decision_leaves < 1 or not output_ids:
         return None
     nodes, regs = r_graph.nodes, {r.id: r for r in r_graph.regions}
     in_nodes = sorted(
         (n for n in nodes if n.op == tir.TensorOp.INPUT), key=lambda n: getattr(n.payload, "index")
     )
-    if not in_nodes:
+    if len(in_nodes) < n_decision_leaves:
         return None
-    x_node = in_nodes[0]
-    x_sh = x_node.shape
-    if (
-        len(x_sh.batch_dims) != 1 or not isinstance(x_sh.batch_dims[0], SymDim)
-        or x_sh.inner_size <= 0 or not is_float_dtype(x_node.dtype)
-    ):
+    x_nodes = in_nodes[:n_decision_leaves]
+    dtype = x_nodes[0].dtype
+    if not is_float_dtype(dtype):
         return None
-    v_dim, d_x, dtype = x_sh.batch_dims[0], x_sh.inner_size, x_node.dtype
+    leaf_node_ids: list[int] = []
+    leaf_vdims: list[SymDim] = []
+    leaf_shapes: list[HybridShape] = []
+    leaf_b_sizes: list[int] = []
+    for lf_i, xn in enumerate(x_nodes):
+        x_sh = xn.shape
+        if (
+            len(x_sh.batch_dims) != 1
+            or not isinstance(x_sh.batch_dims[0], SymDim)
+            or x_sh.inner_size <= 0
+            or xn.dtype != dtype
+        ):
+            return None
+        leaf_node_ids.append(xn.id)
+        leaf_vdims.append(x_sh.batch_dims[0])
+        leaf_shapes.append(x_sh)
+        if leaf_tangent_dims is not None:
+            td = int(leaf_tangent_dims[lf_i])
+            if td <= 0:
+                return None
+            leaf_b_sizes.append(td)
+        else:
+            leaf_b_sizes.append(x_sh.inner_size)
+
+    leaf_id_to_idx = {nid: i for i, nid in enumerate(leaf_node_ids)}
+    g_blk = math.gcd(*leaf_b_sizes)
     orig_inputs = tuple(
         kir.BufferSpec(getattr(n.payload, "name"), n.shape, n.dtype) for n in in_nodes
     )
-    depends_x: set[int] = {x_node.id}
+    depends_x: set[int] = set(leaf_node_ids)
     for n in nodes:
         if n.op == tir.TensorOp.COND_OUT:
             assert isinstance(n.payload, tir.CondOutPayload)
@@ -83,21 +116,24 @@ def discover_sparse_gn_structure(
             node = nodes[nid]
             if node.op in bad_ops:
                 return None
-            if nid == x_node.id:
-                if t_batch != v_dim:
+            if nid in leaf_id_to_idx:
+                lf_i = leaf_id_to_idx[nid]
+                if t_batch != leaf_vdims[lf_i]:
                     return None
-                acc_map[nid] = SparseVarAccess("direct", nid, 1, "direct", None, None, (), 0, 1, 0)
+                acc_map[nid] = SparseVarAccess(
+                    "direct", nid, 1, "direct", None, None, (), 0, 1, 0, lf_i
+                )
             elif nid in depends_x and node.op in (tir.TensorOp.GATHER, tir.TensorOp.GATHER_WINDOW):
                 tbl_id, idx_id = node.args
-                m = (
-                    _ss.match_index_expr(nodes, idx_id, v_dim, t_batch)
-                    if tbl_id == x_node.id and idx_id not in depends_x else None
-                )
+                if tbl_id not in leaf_id_to_idx or idx_id in depends_x:
+                    return None
+                lf_i = leaf_id_to_idx[tbl_id]
+                m = _ss.match_index_expr(nodes, idx_id, leaf_vdims[lf_i], t_batch)
                 if m is None:
                     return None
                 if node.op == tir.TensorOp.GATHER:
                     acc_map[nid] = SparseVarAccess(
-                        "gather", nid, m[5], m[0], m[1], m[2], m[3], m[4], 1, 0
+                        "gather", nid, m[5], m[0], m[1], m[2], m[3], m[4], 1, 0, lf_i
                     )
                 else:
                     assert isinstance(node.payload, tir.GatherWindowPayload)
@@ -105,7 +141,7 @@ def discover_sparse_gn_structure(
                         return None
                     acc_map[nid] = SparseVarAccess(
                         "gather_window", nid, node.payload.width, "input", m[1], m[2],
-                        (), 0, node.payload.width, node.payload.offset,
+                        (), 0, node.payload.width, node.payload.offset, lf_i,
                     )
             elif node.op == tir.TensorOp.COND_OUT:
                 assert isinstance(node.payload, tir.CondOutPayload)
@@ -114,14 +150,21 @@ def discover_sparse_gn_structure(
             else:
                 stack.extend(node.args)
         accesses = tuple(acc_map[k] for k in sorted(acc_map))
-        local_dim = sum(a.num_blocks for a in accesses) * d_x
+        local_dim = sum(a.num_blocks * leaf_b_sizes[a.leaf_index] for a in accesses)
         any_x_dep = any_x_dep or local_dim > 0
-        orig = [(ai, a.kind) for ai, a in enumerate(accesses) for _ in range(a.num_blocks)]
+        orig: list[tuple[int, str, int, int, int]] = []
+        off_cur = 0
+        for ai, a in enumerate(accesses):
+            d_l = leaf_b_sizes[a.leaf_index]
+            for _ in range(a.num_blocks):
+                orig.append((ai, a.kind, a.leaf_index, off_cur, d_l))
+                off_cur += d_l
         sl_pairs = tuple(
-            (b1 * d_x + c, b2 * d_x + c)
+            (orig[b1][3] + c, orig[b2][3] + c)
             for b1 in range(len(orig)) for b2 in range(b1 + 1, len(orig))
-            if not (orig[b1] == orig[b2] and orig[b1][1] == "gather_window")
-            for c in range(d_x)
+            if orig[b1][2] == orig[b2][2]
+            and not (orig[b1][:2] == orig[b2][:2] and orig[b1][1] == "gather_window")
+            for c in range(orig[b1][4])
         )
         terms.append(SparseResidualTerm(
             t_idx, oid, t_batch, onode.shape.inner_size, accesses, local_dim, sl_pairs,
@@ -130,19 +173,36 @@ def discover_sparse_gn_structure(
     if not any_x_dep:
         return None
     return SparseGNPlan(
-        r_graph, tuple(output_ids), x_node.id, v_dim, d_x, x_sh, dtype, orig_inputs,
-        tuple(terms), SymDim("__H_LEN"), any(len(t.self_loop_pairs) > 0 for t in terms),
+        r_graph,
+        tuple(output_ids),
+        leaf_node_ids[0],
+        leaf_vdims[0],
+        g_blk,
+        leaf_shapes[0],
+        dtype,
+        orig_inputs,
+        tuple(terms),
+        SymDim("__H_LEN"),
+        any(len(t.self_loop_pairs) > 0 for t in terms),
+        tuple(leaf_node_ids),
+        tuple(leaf_vdims),
+        tuple(leaf_shapes),
+        tuple(leaf_b_sizes),
     )
 
 
 def _extract_and_merge_term(
-    plan: SparseGNPlan, term: SparseResidualTerm
+    plan: SparseGNPlan,
+    term: SparseResidualTerm,
+    retract_spec: RetractSpec | None = None,
 ) -> tuple[kir.KernelIR, kir.ScalarGraph, list[Any], dict[str, tuple[int | None, ...]]]:
     lg = clone_tensor_graph(plan.graph)
     next_in = max(
         (getattr(n.payload, "index") for n in lg.nodes if n.op == tir.TensorOp.INPUT), default=-1
     ) + 1
     u_ids: list[int] = []
+    d_ids: list[int] = []
+    out_id = term.output_id
     for pos, acc in enumerate(term.accesses):
         old = lg.nodes[acc.orig_node_id]
         is_in = old.op == tir.TensorOp.INPUT
@@ -150,17 +210,52 @@ def _extract_and_merge_term(
         next_in += 0 if is_in else 1
         lg.nodes[acc.orig_node_id] = tir.TensorNode(
             acc.orig_node_id, tir.TensorOp.INPUT, (), old.shape, old.dtype,
-            tir.InputPayload(f"__local_u_{pos}", idx, idx, True),
+            tir.InputPayload(f"__local_u_{pos}", idx, idx, retract_spec is None),
         )
         u_ids.append(acc.orig_node_id)
+        if retract_spec is not None:
+            lf_i = acc.leaf_index
+            s_in = plan.leaf_state_shapes[lf_i].inner_shape
+            d_tan = plan.leaf_block_sizes[lf_i]
+            pre = old.shape.inner_shape[: len(old.shape.inner_shape) - len(s_in)]
+            d_sh = HybridShape((*old.shape.batch_dims, *pre, d_tan))
+            d_nid = len(lg.nodes)
+            lg.nodes.append(
+                tir.TensorNode(
+                    d_nid, tir.TensorOp.INPUT, (), d_sh, old.dtype,
+                    tir.InputPayload(f"__local_d_{pos}", next_in, next_in, True),
+                )
+            )
+            next_in += 1
+            d_ids.append(d_nid)
+            spliced_out = trace_and_splice_retract(
+                lg,
+                acc.orig_node_id,
+                acc.orig_node_id,
+                d_nid,
+                old.shape,
+                old.dtype,
+                retract_spec,
+                lf_i,
+                acc.num_blocks,
+            )
+            if out_id == acc.orig_node_id:
+                out_id = spliced_out
+    if retract_spec is not None:
+        lg, out_id, old_to_new = topo_sort_tensor_graph(lg, out_id)
+        d_ids = [old_to_new[did] for did in d_ids]
+        u_ids = [old_to_new[uid] for uid in u_ids]
     if term.local_dim > 0:
+        diff_ids = tuple(d_ids) if retract_spec is not None else tuple(u_ids)
         jres = (jacrev_graph if term.res_dim <= term.local_dim else jacfwd_graph)(
-            lg, term.output_id, tuple(u_ids)
+            lg, out_id, diff_ids
         )
+        if retract_spec is not None:
+            substitute_inputs_with_zero(jres.graph, tuple(d_ids))
         outs_j = (jres.output_id, *jres.jac_ids)
         tkir = optimize_and_lower(jres.graph, outs_j, name=f"__term_{term.term_index}")
     else:
-        tkir = optimize_and_lower(lg, (term.output_id,), name=f"__term_{term.term_index}")
+        tkir = optimize_and_lower(lg, (out_id,), name=f"__term_{term.term_index}")
     exp_dims = (term.batch_dim,) if term.batch_dim is not None else ()
     if tkir.workspaces:
         raise PDGCCompileError(f"Unsupported workspace in sparse term {tkir.name!r}")
@@ -257,9 +352,21 @@ def build_sparse_cost_kernel_ir(plan: SparseGNPlan, name: str = "sparse_cost") -
     return optimize_and_lower(cloned, (em.elem(tir.ScalarOp.MUL, (half, total)),), name=name)
 
 
-def build_sparse_gn_kernel_ir(plan: SparseGNPlan, name: str = "sparse_gn") -> kir.KernelIR:
+def build_sparse_gn_kernel_ir(
+    plan: SparseGNPlan,
+    name: str = "sparse_gn",
+    *,
+    retract_spec: RetractSpec | None = None,
+) -> kir.KernelIR:
     dt, i32 = plan.dtype, np.dtype(np.int32)
-    x_nm, x_in, d_x = plan.orig_inputs[0].name, plan.x_shape.inner_shape, plan.block_size
+    n_leaves = len(plan.leaf_node_ids)
+    grad_names = ("grad",) if n_leaves == 1 else tuple(f"grad_{i}" for i in range(n_leaves))
+    tan_shapes = tuple(
+        HybridShape((v_s, d_l)) if retract_spec is not None else s_sh
+        for v_s, s_sh, d_l in zip(
+            plan.leaf_vertex_dims, plan.leaf_state_shapes, plan.leaf_block_sizes
+        )
+    )
     inputs, wss, stages, cops = list(plan.orig_inputs), [], [], {}
     syms = list(dict.fromkeys(s for sp in plan.orig_inputs for s in sp.shape.sym_dims))
     for term in plan.terms:
@@ -268,7 +375,7 @@ def build_sparse_gn_kernel_ir(plan: SparseGNPlan, name: str = "sparse_gn") -> ki
                 (term.batch_dim, term.block_nnz) if term.batch_dim else (term.block_nnz,)
             )
             inputs.append(kir.BufferSpec(term.scatter_map_name, sh, i32))
-        tkir, sg, raw_loads, omap = _extract_and_merge_term(plan, term)
+        tkir, sg, raw_loads, omap = _extract_and_merge_term(plan, term, retract_spec)
         syms.extend(s for s in tkir.sym_dims if s not in syms)
         cops.update(tkir.custom_ops)
         zids = {n.id for n in sg.nodes if n.op == tir.ScalarOp.CONST and n.args[0] == 0.0}
@@ -277,10 +384,11 @@ def build_sparse_gn_kernel_ir(plan: SparseGNPlan, name: str = "sparse_gn") -> ki
             if acc.kind == "gather" and acc.idx_kind in ("const", "from_end"):
                 ws_nm = f"__idx_{term.term_index}_{a_i}"
                 wss.append(kir.WorkspaceBuf(ws_nm, HybridShape(()), i32, False))
+                v_sym_l = plan.leaf_vertex_dims[acc.leaf_index]
                 inodes = (
                     [kir.ScalarNode(0, tir.ScalarOp.CONST, (acc.const_index,), i32)]
                     if (acc.idx_kind == "const" and acc.const_index >= 0) else [
-                        kir.ScalarNode(0, tir.ScalarOp.DIM_SIZE, (plan.vertex_dim,), i32),
+                        kir.ScalarNode(0, tir.ScalarOp.DIM_SIZE, (v_sym_l,), i32),
                         kir.ScalarNode(1, tir.ScalarOp.CONST, (acc.const_index,), i32),
                         kir.ScalarNode(2, tir.ScalarOp.ADD, (0, 1), i32),
                     ]
@@ -300,6 +408,9 @@ def build_sparse_gn_kernel_ir(plan: SparseGNPlan, name: str = "sparse_gn") -> ki
                 new_loads.append(ld)
                 continue
             acc, ib = term.accesses[u_map[bn]], ibufs[u_map[bn]]
+            lf_i = acc.leaf_index
+            x_nm = plan.orig_inputs[lf_i].name
+            x_in = plan.leaf_state_shapes[lf_i].inner_shape
             idm = (0,) if (term.batch_dim is not None and acc.idx_kind == "input") else ()
             if acc.kind == "direct":
                 new_loads.append(kir.DirectLoad(x_nm, (0,), x_in, dt, ld.node_ids))
@@ -328,8 +439,12 @@ def build_sparse_gn_kernel_ir(plan: SparseGNPlan, name: str = "sparse_gn") -> ki
         if term.local_dim > 0:
             d_r, j_cols = term.res_dim, []
             for a_i, acc in enumerate(term.accesses):
+                lf_i = acc.leaf_index
+                d_l = plan.leaf_block_sizes[lf_i]
+                g_nm = grad_names[lf_i]
+                g_in = tan_shapes[lf_i].inner_shape
                 jf = [int(nid) for nid in omap[f"out_{1 + a_i}"] if nid is not None]
-                n_loc = acc.num_blocks * d_x
+                n_loc = acc.num_blocks * d_l
                 g_loc = []
                 for u in range(n_loc):
                     col = [jf[row * n_loc + u] for row in range(d_r)]
@@ -338,16 +453,16 @@ def build_sparse_gn_kernel_ir(plan: SparseGNPlan, name: str = "sparse_gn") -> ki
                 ib = ibufs[a_i]
                 idm = (0,) if (term.batch_dim is not None and acc.idx_kind == "input") else ()
                 if acc.kind == "direct":
-                    nst.append(kir.DirectStore("grad", (0,), x_in, dt, tuple(g_loc), True))
+                    nst.append(kir.DirectStore(g_nm, (0,), g_in, dt, tuple(g_loc), True))
                 elif acc.kind == "gather":
                     assert ib is not None
                     nsc.append(
-                        kir.ScatterAdd("grad", ib, idm, acc.idx_inner_shape, x_in, dt, tuple(g_loc))
+                        kir.ScatterAdd(g_nm, ib, idm, acc.idx_inner_shape, g_in, dt, tuple(g_loc))
                     )
                 else:
                     assert ib is not None
                     nsc.append(kir.ScatterAddWindow(
-                        "grad", ib, idm, acc.width, x_in, dt, tuple(g_loc), acc.offset
+                        g_nm, ib, idm, acc.width, g_in, dt, tuple(g_loc), acc.offset
                     ))
             h_pair = {
                 (u, v): _append_dot_scalar(sg, j_cols[u], j_cols[v], zids, dt)
@@ -367,14 +482,15 @@ def build_sparse_gn_kernel_ir(plan: SparseGNPlan, name: str = "sparse_gn") -> ki
         syms.append(plan.h_len_sym)
     outs = (
         kir.BufferSpec("cost", HybridShape(()), dt),
-        kir.BufferSpec("grad", plan.x_shape, dt),
+        *(kir.BufferSpec(g_nm, t_sh, dt) for g_nm, t_sh in zip(grad_names, tan_shapes)),
         kir.BufferSpec("H_data", HybridShape((plan.h_len_sym,)), dt),
     )
     return kir.KernelIR(name, tuple(syms), tuple(inputs), outs, tuple(wss), tuple(stages), cops)
 
 
 __all__ = [
-    "SparseTermIndices", "SymbolicSparseFactor", "SparseVarAccess", "SparseResidualTerm",
-    "SparseGNPlan", "qdldl_symbolic", "analyze_sparse_pattern", "analyze_csc_matrix",
-    "discover_sparse_gn_structure", "build_sparse_cost_kernel_ir", "build_sparse_gn_kernel_ir",
+    "RetractSpec", "SparseTermIndices", "SymbolicSparseFactor", "SparseVarAccess",
+    "SparseResidualTerm", "SparseGNPlan", "qdldl_symbolic", "analyze_sparse_pattern",
+    "analyze_csc_matrix", "discover_sparse_gn_structure", "build_sparse_cost_kernel_ir",
+    "build_sparse_gn_kernel_ir",
 ]

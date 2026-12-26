@@ -23,6 +23,10 @@ from ._solver_lm import (
     lm_dense_workspace_bytes,
     lm_sparse_workspace_bytes,
 )
+from ._solver_lm_block import (
+    emit_lm_block_sparse_module,
+    lm_block_sparse_workspace_bytes,
+)
 from ._solver_newton_cg import (
     emit_newton_cg_module,
     emit_trust_region_newton_cg_module,
@@ -62,6 +66,7 @@ __all__ = [
     "batched_bfgs_workspace_bytes",
     "dense_newton_workspace_bytes",
     "lm_sparse_workspace_bytes",
+    "lm_block_sparse_workspace_bytes",
     "lm_dense_workspace_bytes",
     "alm_lbfgs_workspace_bytes",
     "alm_newton_cg_workspace_bytes",
@@ -79,6 +84,7 @@ __all__ = [
     "emit_batched_bfgs_module",
     "emit_dense_newton_module",
     "emit_lm_sparse_module",
+    "emit_lm_block_sparse_module",
     "emit_lm_dense_module",
     "emit_newton_cg_module",
     "emit_trust_region_newton_cg_module",

@@ -28,7 +28,7 @@ def emit_unpermute_vec(
 
 
 def _emit_qdldl_factor_body(
-    module: ir.Module, fn: ir.Function, dtype: np.dtype, *, is_sqd: bool
+    module: ir.Module, fn: ir.Function, dtype: np.dtype, *, is_sqd: bool, vec_shift: bool = False
 ) -> ir.Function:
     if is_sqd:
         (
@@ -36,6 +36,12 @@ def _emit_qdldl_factor_body(
             li_p, lx_p, d_p, dinv_p, ywork_p, iwork_p, lnext_p, bwork_p,
         ) = fn.args
         mu_v = None
+    elif vec_shift:
+        (
+            n_val, ap_p, ai_p, ax_p, diag_shift_p, etree_p, _lnz_p, lp_p, li_p, lx_p, d_p, dinv_p,
+            ywork_p, iwork_p, lnext_p, bwork_p,
+        ) = fn.args
+        mu_v = col_sign_p = eps_reg = None
     else:
         (
             n_val, ap_p, ai_p, ax_p, mu_v, etree_p, _lnz_p, lp_p, li_p, lx_p, d_p, dinv_p,
@@ -69,7 +75,7 @@ def _emit_qdldl_factor_body(
     b.cbranch(b.icmp_signed("<", k, n_val), k_b, ok_ret)
 
     b.position_at_end(k_b)
-    b.store(b.load(b.gep(diag_shift_p, [k])) if is_sqd else mu_v, dk_a)
+    b.store(b.load(b.gep(diag_shift_p, [k])) if (is_sqd or vec_shift) else mu_v, dk_a)
     b.store(ir.Constant(i8, 1), b.gep(bwork_p, [k]))
     b.store(n_val, top_a)
     p_s, p_e = b.load(b.gep(ap_p, [k])), b.load(b.gep(ap_p, [b.add(k, z1)]))
@@ -218,6 +224,25 @@ def emit_qdldl_factor_fn(
     return _emit_qdldl_factor_body(module, fn, dtype, is_sqd=False)
 
 
+def emit_qdldl_diag_factor_fn(
+    module: ir.Module,
+    dtype: np.dtype,
+    fn_name: str = "__qdldl_diag_factor",
+    *,
+    internal: bool = True,
+) -> ir.Function:
+    ty, i8, i32, i64 = dtype_to_llvm(dtype), ir.IntType(8), ir.IntType(32), ir.IntType(64)
+    i64p, tp, i8p = i64.as_pointer(), ty.as_pointer(), i8.as_pointer()
+    fnty = ir.FunctionType(
+        i32,
+        [i64, i64p, i64p, tp, tp, i64p, i64p, i64p, i64p, tp, tp, tp, tp, i64p, i64p, i8p],
+    )
+    fn = ir.Function(module, fnty, name=fn_name)
+    if internal:
+        fn.linkage = "internal"
+    return _emit_qdldl_factor_body(module, fn, dtype, is_sqd=False, vec_shift=True)
+
+
 def emit_sqd_qdldl_factor_fn(
     module: ir.Module,
     dtype: np.dtype,
@@ -330,6 +355,7 @@ __all__ = [
     "emit_permute_vec",
     "emit_unpermute_vec",
     "emit_qdldl_factor_fn",
+    "emit_qdldl_diag_factor_fn",
     "emit_sqd_qdldl_factor_fn",
     "emit_qdldl_solve_fn",
     "emit_sparse_lin_dispatch",
