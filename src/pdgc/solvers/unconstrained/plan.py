@@ -253,7 +253,7 @@ def build_solver_plan(
         if (
             active_compiler is None
             and use_default_compiler
-            and options.backend in ("llvm", "interpreter")
+            and options.backend in ("llvm", "interpreter", "cuda")
         ):
             active_compiler = DefaultOracleCompiler()
 

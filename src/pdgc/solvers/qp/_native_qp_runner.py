@@ -16,6 +16,7 @@ from ...compiler.runtime.llvm._solver_qp_sparse import (
 )
 from ...compiler.runtime.parallel import dispatch_range_chunks
 from ...exceptions import PDGCCompileError
+from ._cuda_qp_runner import run_cuda_batched_qp
 from ._qp_registry import _NativeQPRegistry
 from .types import BatchedQPResult, QPOptions, QPResult, QPStatus, QPWarmStart, decode_qp_status
 
@@ -268,7 +269,10 @@ def run_batched_qp(
     compile_count: int = 1,
 ) -> tuple[BatchedQPResult, int]:
     if options.backend == "cuda":
-        raise PDGCCompileError("CUDA backend runtime not linked")
+        return run_cuda_batched_qp(
+            n, m, P, q, A, l, u, lx, ux, options,
+            warm_start=warm_start, compile_count=compile_count,
+        )
     if options.backend != "llvm":
         raise ValueError(f"Unsupported QP backend: {options.backend!r}")
     dt = np.dtype(q.dtype)

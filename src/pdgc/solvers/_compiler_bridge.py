@@ -31,6 +31,10 @@ from ._bridge_graphs import (
     has_python_custom_op,
     reindex_graph_inputs,
 )
+from ._cuda_runners import (
+    build_cuda_batched_bfgs_runner,
+    build_cuda_batched_newton_runner,
+)
 from ._native_extra_runners import (
     build_native_batched_bfgs_runner,
     build_native_bfgs_runner,
@@ -188,7 +192,14 @@ def _compile_batched(
                     f"batched_bfgs on CUDA backend requires dynamic batch dim {batch_dim.name!r} "
                     "in lowered kernel IR"
                 )
-            raise PDGCCompileError("CUDA backend runtime not linked")
+            native_runner = build_cuda_batched_bfgs_runner(fg_ir, batch_dim, local_dim, layout)
+            bundle = OracleBundle(
+                flat_layout=layout,
+                sym_dims=sym_dims,
+                param_specs=param_specs,
+                backend=backend,
+            )
+            return CompiledOracle(bundle=bundle, native_runner=native_runner)
         jf = jacfwd_graph(vg.graph, vg.grad_ids[0], (x_ids[0],))
         jem = GraphEmitter(jf.graph)
         g_flat = jem.reshape_inner(vg.grad_ids[0], HybridShape((batch_dim, local_dim)))
@@ -203,7 +214,20 @@ def _compile_batched(
                 f"batched_newton on CUDA backend requires dynamic batch dim {batch_dim.name!r} "
                 "in lowered kernel IR"
             )
-        raise PDGCCompileError("CUDA backend runtime not linked")
+        native_runner = build_cuda_batched_newton_runner(
+            fgh_ir,
+            batch_dim,
+            local_dim,
+            layout,
+            init_reg=float(cfg.get("init_reg", 1e-8)),
+        )
+        bundle = OracleBundle(
+            flat_layout=layout,
+            sym_dims=sym_dims,
+            param_specs=param_specs,
+            backend=backend,
+        )
+        return CompiledOracle(bundle=bundle, native_runner=native_runner)
 
     if "f" in req_set:
         f_ir = optimize_and_lower(program.graph, (f_id,), name=f"{request.solver_name}_f")

@@ -145,7 +145,7 @@ def run_native_if_available(
     options: SolverOptions,
     compile_count: int,
 ) -> SolverResult | None:
-    if plan.native_runner is None or options.backend != "llvm":
+    if plan.native_runner is None or options.backend not in ("llvm", "cuda"):
         return None
     out = plan.native_runner(x0_flat, extra_args, dim_values, bounds_flat, options)
     params = plan.flat_layout.unpack(

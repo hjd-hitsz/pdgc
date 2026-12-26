@@ -16,6 +16,7 @@ from ..compiler.runtime.cuda.device_array import (
     has_cuda_array_interface,
     is_device_array,
 )
+from ..compiler.runtime.cuda.kernel import compile_kernel_cuda
 from ..compiler.runtime.interpreter import InterpreterKernel
 from ..compiler.runtime.llvm import compile_kernel_llvm
 from ..exceptions import PDGCCompileError, PDGCShapeError, PDGCTypeError
@@ -79,7 +80,9 @@ def compile_kernel_for_backend(kir: KernelIR, backend: str) -> CompiledKernel:
             return InterpreterKernel(kir)
         return compile_kernel_llvm(kir)
     if backend == "cuda":
-        raise PDGCCompileError("CUDA backend runtime not linked")
+        if any(op.c_fwd_addr == 0 for op in kir.custom_ops.values()):
+            raise PDGCCompileError("Python custom_op is not supported on CUDA backend")
+        return compile_kernel_cuda(kir)
     raise ValueError(f"Unsupported backend: {backend!r}")
 
 

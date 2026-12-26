@@ -13,6 +13,11 @@ from ...compiler.autodiff._custom_ad import splice_subgraph
 from ...compiler.autodiff._graph_ops import GraphEmitter
 from ...compiler.ir.tensor_ir import TensorGraph
 from ...compiler.passes.vmap_lift import lift_graph_vmap
+from ...compiler.runtime.cuda.device_array import (
+    DeviceArray,
+    has_cuda_array_interface,
+    is_device_array,
+)
 from ...exceptions import PDGCShapeError, PDGCTypeError
 from ...typing.pytree import PyTreeDef, tree_flatten, tree_unflatten
 from ...typing.shapes import HybridShape, SymDim, normalize_axis_tuple
@@ -103,7 +108,7 @@ class VMapFunction:
     ) -> None:
         if not callable(fun):
             raise PDGCTypeError(f"vmap expects a callable, got {type(fun).__name__}")
-        if backend not in ("llvm", "interpreter"):
+        if backend not in ("llvm", "interpreter", "cuda"):
             raise ValueError(f"Unsupported backend: {backend!r}")
         self.fun = fun
         self.in_axes = in_axes
@@ -249,15 +254,26 @@ class VMapFunction:
         for idx, (arg, axes) in enumerate(zip(args, arg_axes)):
             leaves, td = tree_flatten(arg)
             arg_sig.append((td, tuple(axes)))
-            moved_leaves: list[np.ndarray] = []
+            moved_leaves: list[Any] = []
             leaf_dyn: list[dict[int, SymDim] | None] = []
             any_arg_dyn = False
             for leaf, raw_ax in zip(leaves, axes):
-                arr = np.asarray(leaf)
+                if is_device_array(leaf):
+                    arr: Any = leaf
+                elif has_cuda_array_interface(leaf):
+                    arr = DeviceArray.from_cuda_array_interface(leaf)
+                else:
+                    arr = np.asarray(leaf)
                 if raw_ax is not None:
                     ax = _normalize_axis(raw_ax, arr.ndim, "in_axes")
                     if ax != 0:
-                        arr = np.ascontiguousarray(np.moveaxis(arr, ax, 0))
+                        if is_device_array(arr):
+                            arr = DeviceArray.from_numpy(
+                                np.ascontiguousarray(np.moveaxis(arr.to_numpy(), ax, 0)),
+                                device_id=arr.device_id,
+                            )
+                        else:
+                            arr = np.ascontiguousarray(np.moveaxis(arr, ax, 0))
                     if batch_len is None:
                         batch_len = int(arr.shape[0])
                     elif int(arr.shape[0]) != batch_len:

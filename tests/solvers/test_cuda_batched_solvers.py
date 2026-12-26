@@ -35,12 +35,11 @@ from pdgc.compiler.runtime.cuda.solver_emit import (
 )
 from pdgc.frontend.tracer.trace import trace_function
 from pdgc.solvers._cuda_runners import (
-    _CUDAQPRegistry,
     build_cuda_batched_bfgs_runner,
     build_cuda_batched_newton_runner,
-    run_cuda_batched_qp,
 )
 from pdgc.solvers.base import SolverOptions, SolverStatus
+from pdgc.solvers.qp._cuda_qp_runner import _CUDAQPRegistry, run_cuda_batched_qp
 from pdgc.solvers.qp.types import QPOptions, QPStatus, QPWarmStart
 from pdgc.typing.pytree import FlatLayout, PyTreeDef
 from pdgc.typing.shapes import HybridShape, SymDim
