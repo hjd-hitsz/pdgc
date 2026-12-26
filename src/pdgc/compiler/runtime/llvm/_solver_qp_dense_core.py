@@ -8,6 +8,7 @@ import numpy as np
 from ....config import RuntimeConfig
 from ._blas_symbols import declare_getrf, declare_getrs, declare_potrf, declare_potrs
 from ._ir_kit import emit_counted_loop
+from ._simd_emit import is_nvptx_module
 from ._solver_common import emit_is_finite, emit_vec_axpy, emit_vec_copy, emit_vec_dot
 from ._solver_qp_dense_scaling import emit_qp_line_search_fn, emit_ruiz_equilibrate_fn
 from .scalar_emit import dtype_to_llvm, llvm_const
@@ -125,12 +126,9 @@ def emit_qp_kkt_solve_fn(
     )
     fn.linkage = "internal"
     n_v, meq_v, k_p, l_p, dinv_p, vrow_p, ipiv_p, rhs_p, sol_p = fn.args
-    b: Any = ir.IRBuilder(fn.append_basic_block("entry"))
+    entry_bb = fn.append_basic_block("entry")
+    b: Any = ir.IRBuilder(entry_bb)
     z0, zf = ir.Constant(i64, 0), llvm_const(dtype, 0.0)
-    esz, vol_f = ir.Constant(i64, dtype.itemsize), ir.Constant(ir.IntType(1), 0)
-    memcpy = module.declare_intrinsic("llvm.memcpy", [i8p, i8p, i64])
-    uplo_p, tr_p = b.alloca(i8), b.alloca(i8)
-    n32_p, one32_p, info_p, kind_p = b.alloca(i32), b.alloca(i32), b.alloca(i32), b.alloca(i32)
 
     tot_n = b.add(n_v, meq_v)
     zero_bb, go_bb = fn.append_basic_block("kkt_z"), fn.append_basic_block("kkt_go")
@@ -139,69 +137,82 @@ def emit_qp_kkt_solve_fn(
     b.ret(ir.Constant(i32, 1))
 
     b.position_at_end(go_bb)
-    lap_n = int(RuntimeConfig.get("lapack_min_n")) if lapack_min_n is None else int(lapack_min_n)
-    use_lap = b.and_(
-        b.icmp_signed(">=", tot_n, ir.Constant(i64, lap_n)),
-        b.icmp_signed("<=", tot_n, ir.Constant(i64, (1 << 31) - 1)),
-    )
-    lap_bb, pot_bb, get_bb, lap_ck, inl_bb, fail_bb = (
-        fn.append_basic_block(s) for s in ("k_lap", "k_pot", "k_get", "k_lck", "k_inl", "k_fl")
-    )
-    b.cbranch(use_lap, lap_bb, inl_bb)
-
-    b.position_at_end(lap_bb)
-    b.store(ir.Constant(i8, ord("U")), uplo_p)
-    b.store(ir.Constant(i8, ord("T")), tr_p)
-    b.store(b.trunc(tot_n, i32), n32_p)
-    b.store(ir.Constant(i32, 1), one32_p)
-    mat_b = b.mul(b.mul(tot_n, tot_n), esz)
-    vec_b = b.mul(tot_n, esz)
-    b.call(memcpy, [b.bitcast(l_p, i8p), b.bitcast(k_p, i8p), mat_b, vol_f])
-    b.call(memcpy, [b.bitcast(sol_p, i8p), b.bitcast(rhs_p, i8p), vec_b, vol_f])
-    b.cbranch(b.icmp_signed("==", meq_v, z0), pot_bb, get_bb)
-
-    b.position_at_end(pot_bb)
-    b.call(declare_potrf(module, dtype), [uplo_p, n32_p, l_p, n32_p, info_p])
-    pot_ok = fn.append_basic_block("pot_rf")
-    b.cbranch(b.icmp_signed("==", b.load(info_p), ir.Constant(i32, 0)), pot_ok, inl_bb)
-    b.position_at_end(pot_ok)
-    with emit_counted_loop(b, z0, tot_n, 1, "pot_dc") as dv:
-        dval = b.load(b.gep(l_p, [b.add(b.mul(dv, tot_n), dv)]))
-        dok = fn.append_basic_block("pot_dok")
-        b.cbranch(
-            b.and_(emit_is_finite(b, module, dval, dtype), b.fcmp_ordered(">", dval, zf)),
-            dok,
-            inl_bb,
+    inl_bb, fail_bb = fn.append_basic_block("k_inl"), fn.append_basic_block("k_fl")
+    if is_nvptx_module(module):
+        b.branch(inl_bb)
+    else:
+        entry_b: Any = ir.IRBuilder(entry_bb)
+        entry_b.position_at_start(entry_bb)
+        uplo_p, tr_p = entry_b.alloca(i8), entry_b.alloca(i8)
+        n32_p, one32_p = entry_b.alloca(i32), entry_b.alloca(i32)
+        info_p, kind_p = entry_b.alloca(i32), entry_b.alloca(i32)
+        esz, vol_f = ir.Constant(i64, dtype.itemsize), ir.Constant(ir.IntType(1), 0)
+        memcpy = module.declare_intrinsic("llvm.memcpy", [i8p, i8p, i64])
+        lap_n = (
+            int(RuntimeConfig.get("lapack_min_n")) if lapack_min_n is None else int(lapack_min_n)
         )
-        b.position_at_end(dok)
-    b.call(
-        declare_potrs(module, dtype),
-        [uplo_p, n32_p, one32_p, l_p, n32_p, sol_p, n32_p, info_p],
-    )
-    b.store(ir.Constant(i32, 2), kind_p)
-    b.branch(lap_ck)
+        use_lap = b.and_(
+            b.icmp_signed(">=", tot_n, ir.Constant(i64, lap_n)),
+            b.icmp_signed("<=", tot_n, ir.Constant(i64, (1 << 31) - 1)),
+        )
+        lap_bb, pot_bb, get_bb, lap_ck = (
+            fn.append_basic_block(s) for s in ("k_lap", "k_pot", "k_get", "k_lck")
+        )
+        b.cbranch(use_lap, lap_bb, inl_bb)
 
-    b.position_at_end(get_bb)
-    b.call(declare_getrf(module, dtype), [n32_p, n32_p, l_p, n32_p, ipiv_p, info_p])
-    get_ok = fn.append_basic_block("get_rf")
-    b.cbranch(b.icmp_signed("==", b.load(info_p), ir.Constant(i32, 0)), get_ok, inl_bb)
-    b.position_at_end(get_ok)
-    b.call(
-        declare_getrs(module, dtype),
-        [tr_p, n32_p, one32_p, l_p, n32_p, ipiv_p, sol_p, n32_p, info_p],
-    )
-    b.store(ir.Constant(i32, 3), kind_p)
-    b.branch(lap_ck)
+        b.position_at_end(lap_bb)
+        b.store(ir.Constant(i8, ord("U")), uplo_p)
+        b.store(ir.Constant(i8, ord("T")), tr_p)
+        b.store(b.trunc(tot_n, i32), n32_p)
+        b.store(ir.Constant(i32, 1), one32_p)
+        mat_b = b.mul(b.mul(tot_n, tot_n), esz)
+        vec_b = b.mul(tot_n, esz)
+        b.call(memcpy, [b.bitcast(l_p, i8p), b.bitcast(k_p, i8p), mat_b, vol_f])
+        b.call(memcpy, [b.bitcast(sol_p, i8p), b.bitcast(rhs_p, i8p), vec_b, vol_f])
+        b.cbranch(b.icmp_signed("==", meq_v, z0), pot_bb, get_bb)
 
-    b.position_at_end(lap_ck)
-    rs_ok = fn.append_basic_block("lap_rs")
-    b.cbranch(b.icmp_signed("==", b.load(info_p), ir.Constant(i32, 0)), rs_ok, inl_bb)
-    b.position_at_end(rs_ok)
-    with emit_counted_loop(b, z0, tot_n, 1, "lap_fc") as fv:
-        fok = fn.append_basic_block("lap_fok")
-        b.cbranch(emit_is_finite(b, module, b.load(b.gep(sol_p, [fv])), dtype), fok, inl_bb)
-        b.position_at_end(fok)
-    b.ret(b.load(kind_p))
+        b.position_at_end(pot_bb)
+        b.call(declare_potrf(module, dtype), [uplo_p, n32_p, l_p, n32_p, info_p])
+        pot_ok = fn.append_basic_block("pot_rf")
+        b.cbranch(b.icmp_signed("==", b.load(info_p), ir.Constant(i32, 0)), pot_ok, inl_bb)
+        b.position_at_end(pot_ok)
+        with emit_counted_loop(b, z0, tot_n, 1, "pot_dc") as dv:
+            dval = b.load(b.gep(l_p, [b.add(b.mul(dv, tot_n), dv)]))
+            dok = fn.append_basic_block("pot_dok")
+            b.cbranch(
+                b.and_(emit_is_finite(b, module, dval, dtype), b.fcmp_ordered(">", dval, zf)),
+                dok,
+                inl_bb,
+            )
+            b.position_at_end(dok)
+        b.call(
+            declare_potrs(module, dtype),
+            [uplo_p, n32_p, one32_p, l_p, n32_p, sol_p, n32_p, info_p],
+        )
+        b.store(ir.Constant(i32, 2), kind_p)
+        b.branch(lap_ck)
+
+        b.position_at_end(get_bb)
+        b.call(declare_getrf(module, dtype), [n32_p, n32_p, l_p, n32_p, ipiv_p, info_p])
+        get_ok = fn.append_basic_block("get_rf")
+        b.cbranch(b.icmp_signed("==", b.load(info_p), ir.Constant(i32, 0)), get_ok, inl_bb)
+        b.position_at_end(get_ok)
+        b.call(
+            declare_getrs(module, dtype),
+            [tr_p, n32_p, one32_p, l_p, n32_p, ipiv_p, sol_p, n32_p, info_p],
+        )
+        b.store(ir.Constant(i32, 3), kind_p)
+        b.branch(lap_ck)
+
+        b.position_at_end(lap_ck)
+        rs_ok = fn.append_basic_block("lap_rs")
+        b.cbranch(b.icmp_signed("==", b.load(info_p), ir.Constant(i32, 0)), rs_ok, inl_bb)
+        b.position_at_end(rs_ok)
+        with emit_counted_loop(b, z0, tot_n, 1, "lap_fc") as fv:
+            fok = fn.append_basic_block("lap_fok")
+            b.cbranch(emit_is_finite(b, module, b.load(b.gep(sol_p, [fv])), dtype), fok, inl_bb)
+            b.position_at_end(fok)
+        b.ret(b.load(kind_p))
 
     b.position_at_end(inl_bb)
     inl_ok = fn.append_basic_block("inl_ok")

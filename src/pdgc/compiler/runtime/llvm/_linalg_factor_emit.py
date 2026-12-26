@@ -15,6 +15,7 @@ from ._simd_emit import (
     emit_splat,
     emit_vec_load,
     emit_vec_store,
+    is_nvptx_module,
     vec_const,
 )
 from .scalar_emit import dtype_to_llvm, llvm_const
@@ -36,7 +37,7 @@ def emit_cholesky_inline(
     c_n = ir.Constant(i64, n)
     fn = builder.function
     sqrt_fn = module.declare_intrinsic("llvm.sqrt", [ty])
-    w = detect_simd_width(dtype)
+    w = detect_simd_width(dtype, module=module)
     use_vec = w > 1 and n >= w
     fma_fn = declare_vec_fmuladd(module, dtype, w) if use_vec else None
     red_fn = declare_vec_reduce_fadd(module, dtype, w) if use_vec else None
@@ -119,6 +120,9 @@ def emit_cholesky_lapack(
     err_bb: ir.Block,
     tag: str,
 ) -> None:
+    if is_nvptx_module(module):
+        emit_cholesky_inline(builder, module, a_ptr, l_ptr, n, dtype, err_bb, tag)
+        return
     i8, i32, i64 = ir.IntType(8), ir.IntType(32), ir.IntType(64)
     i8p = i8.as_pointer()
     zero = llvm_const(dtype, 0.0)
@@ -181,7 +185,7 @@ def emit_trsm_inline(
     forward = (lower and not trans) or (not lower and trans)
     i_start, i_stop, i_step = (0, n, 1) if forward else (n - 1, -1, -1)
 
-    w = detect_simd_width(dtype)
+    w = detect_simd_width(dtype, module=module)
     vw = w
     while vw > 1 and k_cols < vw:
         vw //= 2
@@ -323,6 +327,9 @@ def emit_trsm_blas(
     lower: bool,
     trans: bool,
 ) -> None:
+    if is_nvptx_module(module):
+        emit_trsm_inline(builder, tri_ptr, rhs_ptr, out_ptr, n, k_cols, dtype, lower, trans, "trsm")
+        return
     i8, i32, i64 = ir.IntType(8), ir.IntType(32), ir.IntType(64)
     i8p = i8.as_pointer()
     ty = dtype_to_llvm(dtype)
@@ -475,6 +482,11 @@ def emit_lu_solve_lapack(
     err_bb: ir.Block,
     tag: str,
 ) -> None:
+    if is_nvptx_module(module):
+        emit_lu_solve_inline(
+            builder, module, a_work, a_src, rhs_src, out_ptr, n, k_cols, dtype, err_bb, tag
+        )
+        return
     i8, i32, i64 = ir.IntType(8), ir.IntType(32), ir.IntType(64)
     i8p = i8.as_pointer()
     zero = llvm_const(dtype, 0.0)

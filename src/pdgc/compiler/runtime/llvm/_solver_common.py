@@ -53,7 +53,7 @@ def emit_vec_dot(
 ) -> Any:
     i64 = ir.IntType(64)
     module = builder.function.module
-    w = detect_simd_width(dtype)
+    w = detect_simd_width(dtype, module=builder.function.module)
     start_tail: Any = ir.Constant(i64, 0)
     acc_init: Any = llvm_const(dtype, 0.0)
 
@@ -94,7 +94,7 @@ def emit_vec_fill(builder: Any, dst_ptr: Any, val: Any, n_val: Any, tag: str) ->
 def emit_vec_axpy(builder: Any, y_ptr: Any, alpha: Any, x_ptr: Any, n_val: Any, tag: str) -> None:
     i64 = ir.IntType(64)
     dt = llvm_float_dtype(alpha.type)
-    w = detect_simd_width(dt) if dt is not None else 1
+    w = detect_simd_width(dt, module=builder.function.module) if dt is not None else 1
     start_tail: Any = ir.Constant(i64, 0)
     if dt is not None and w > 1:
         vec_end = builder.and_(n_val, ir.Constant(i64, -w))
@@ -115,7 +115,7 @@ def emit_vec_waxpy(
 ) -> None:
     i64 = ir.IntType(64)
     dt = llvm_float_dtype(alpha.type)
-    w = detect_simd_width(dt) if dt is not None else 1
+    w = detect_simd_width(dt, module=builder.function.module) if dt is not None else 1
     start_tail: Any = ir.Constant(i64, 0)
     if dt is not None and w > 1:
         vec_end = builder.and_(n_val, ir.Constant(i64, -w))
@@ -134,7 +134,7 @@ def emit_vec_waxpy(
 def emit_vec_sub(builder: Any, out_ptr: Any, a_ptr: Any, b_ptr: Any, n_val: Any, tag: str) -> None:
     i64 = ir.IntType(64)
     dt = llvm_float_dtype(a_ptr.type.pointee)
-    w = detect_simd_width(dt) if dt is not None else 1
+    w = detect_simd_width(dt, module=builder.function.module) if dt is not None else 1
     start_tail: Any = ir.Constant(i64, 0)
     if dt is not None and w > 1:
         vec_end = builder.and_(n_val, ir.Constant(i64, -w))
@@ -154,7 +154,7 @@ def emit_vec_scale(
 ) -> None:
     i64 = ir.IntType(64)
     dt = llvm_float_dtype(alpha.type)
-    w = detect_simd_width(dt) if dt is not None else 1
+    w = detect_simd_width(dt, module=builder.function.module) if dt is not None else 1
     start_tail: Any = ir.Constant(i64, 0)
     if dt is not None and w > 1:
         vec_end = builder.and_(n_val, ir.Constant(i64, -w))
@@ -174,7 +174,7 @@ def emit_vec_clamp(
 ) -> None:
     i64 = ir.IntType(64)
     ty = dtype_to_llvm(dtype)
-    w = detect_simd_width(dtype)
+    w = detect_simd_width(dtype, module=builder.function.module)
     start_tail: Any = ir.Constant(i64, 0)
     if w > 1:
         vec_end = builder.and_(n_val, ir.Constant(i64, -w))
@@ -215,7 +215,7 @@ def emit_proj_step(
         return
     i64 = ir.IntType(64)
     ty = dtype_to_llvm(dtype)
-    w = detect_simd_width(dtype)
+    w = detect_simd_width(dtype, module=builder.function.module)
     start_tail: Any = ir.Constant(i64, 0)
     if w > 1:
         vec_end = builder.and_(n_val, ir.Constant(i64, -w))
@@ -260,7 +260,7 @@ def emit_proj_grad_norm(
     if not has_bounds:
         return builder.call(sqrt_fn, [emit_vec_dot(builder, g_ptr, g_ptr, n_val, dtype, tag)])
     i64 = ir.IntType(64)
-    w = detect_simd_width(dtype)
+    w = detect_simd_width(dtype, module=builder.function.module)
     start_tail: Any = ir.Constant(i64, 0)
     acc_init: Any = llvm_const(dtype, 0.0)
 

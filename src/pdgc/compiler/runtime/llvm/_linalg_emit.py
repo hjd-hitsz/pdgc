@@ -26,6 +26,7 @@ from ._simd_emit import (
     emit_splat,
     emit_vec_load,
     emit_vec_store,
+    is_nvptx_module,
     vec_const,
 )
 from .scalar_emit import dtype_to_llvm, llvm_const
@@ -140,7 +141,7 @@ def _emit_matmul(
     zero = llvm_const(dtype, 0.0)
     c_m, c_k, c_n = ir.Constant(i64, m), ir.Constant(i64, k_dim), ir.Constant(i64, n)
 
-    w = detect_simd_width(dtype)
+    w = detect_simd_width(dtype, module=module)
     vw = w
     while vw > 1 and n < vw:
         vw //= 2
@@ -540,8 +541,9 @@ def emit_small_linalg_body(
     rhs_work_ptr: Any = None,
 ) -> None:
     tag = f"la{stage.id}"
+    use_blas = stage.use_blas and not is_nvptx_module(module)
     if stage.kind == SmallLinalgKind.MATMUL:
-        if stage.use_blas:
+        if use_blas:
             _emit_matmul_blas(
                 builder,
                 entry_builder,
@@ -571,7 +573,7 @@ def emit_small_linalg_body(
             )
     elif stage.kind == SmallLinalgKind.CHOLESKY:
         n = stage.input_inner_shapes[0][0]
-        if stage.use_blas:
+        if use_blas:
             emit_cholesky_lapack(
                 builder, entry_builder, module, in_ptrs[0], out_ptr, n, stage.dtype, err_bb, tag
             )
@@ -581,7 +583,7 @@ def emit_small_linalg_body(
         n = stage.input_inner_shapes[0][0]
         b_sh = stage.input_inner_shapes[1]
         k_cols = b_sh[1] if len(b_sh) == 2 else 1
-        if stage.use_blas:
+        if use_blas:
             emit_trsm_blas(
                 builder,
                 entry_builder,
@@ -614,7 +616,7 @@ def emit_small_linalg_body(
         n = stage.input_inner_shapes[0][0]
         b_sh = stage.input_inner_shapes[1]
         k_cols = b_sh[1] if len(b_sh) == 2 else 1
-        if stage.use_blas:
+        if use_blas:
             if ipiv_ptr is None:
                 raise PDGCCompileError("LU_SOLVE LAPACK stage requires ipiv_buf")
             emit_lu_solve_lapack(

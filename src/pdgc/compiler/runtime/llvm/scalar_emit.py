@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import llvmlite.ir as ir
@@ -176,6 +177,7 @@ def emit_scalar_graph(
     env_vals: list[Any],
     sym_vals: dict[SymDim, Any],
     custom_ops: dict[str, CustomOp],
+    nvptx_math_emitter: Callable[..., Any] | None = None,
 ) -> dict[int, Any]:
     vals: dict[int, Any] = {}
     dtypes: dict[int, np.dtype] = {}
@@ -183,6 +185,29 @@ def emit_scalar_graph(
     cond_outs: dict[int, list[Any]] = {}
     opaque_cache: dict[int, list[list[Any]]] = {}
     op_specs = scalar_op_specs()
+    is_nvptx = str(module.triple).startswith("nvptx")
+    nvptx_math_ops = {
+        ScalarOp.EXP,
+        ScalarOp.EXPM1,
+        ScalarOp.LOG,
+        ScalarOp.LOG1P,
+        ScalarOp.SIN,
+        ScalarOp.COS,
+        ScalarOp.TAN,
+        ScalarOp.ARCSIN,
+        ScalarOp.ARCCOS,
+        ScalarOp.ARCTAN,
+        ScalarOp.TANH,
+        ScalarOp.SINH,
+        ScalarOp.COSH,
+        ScalarOp.ASINH,
+        ScalarOp.ACOSH,
+        ScalarOp.ATANH,
+        ScalarOp.POW,
+        ScalarOp.FMOD,
+        ScalarOp.HYPOT,
+        ScalarOp.ATAN2,
+    }
     cmp_ops = {
         ScalarOp.LT: "<",
         ScalarOp.LE: "<=",
@@ -211,6 +236,8 @@ def emit_scalar_graph(
             aid = int(node.args[0])
             vals[node.id] = emit_cast(builder, vals[aid], dtypes[aid], dt)
         elif op == ScalarOp.OPAQUE_CALL:
+            if is_nvptx:
+                raise PDGCCompileError("Opaque CustomOp is not supported on CUDA backend")
             op_name, call_id, out_slot, elem_idx, in_groups = node.args
             cid = int(call_id)
             if cid not in opaque_cache:
@@ -231,14 +258,30 @@ def emit_scalar_graph(
 
                 builder.position_at_end(then_bb)
                 t_vals = emit_scalar_graph(
-                    builder, entry_builder, module, reg.true_graph, {}, c_env, sym_vals, custom_ops
+                    builder,
+                    entry_builder,
+                    module,
+                    reg.true_graph,
+                    {},
+                    c_env,
+                    sym_vals,
+                    custom_ops,
+                    nvptx_math_emitter=nvptx_math_emitter,
                 )
                 then_end = builder.block
                 builder.branch(merge_bb)
 
                 builder.position_at_end(else_bb)
                 f_vals = emit_scalar_graph(
-                    builder, entry_builder, module, reg.false_graph, {}, c_env, sym_vals, custom_ops
+                    builder,
+                    entry_builder,
+                    module,
+                    reg.false_graph,
+                    {},
+                    c_env,
+                    sym_vals,
+                    custom_ops,
+                    nvptx_math_emitter=nvptx_math_emitter,
                 )
                 else_end = builder.block
                 builder.branch(merge_bb)
@@ -281,6 +324,11 @@ def emit_scalar_graph(
                 gt = builder.icmp_signed(">", a, z)
                 lt = builder.icmp_signed("<", a, z)
                 vals[node.id] = builder.select(gt, pos, builder.select(lt, neg, z))
+        elif is_nvptx and op in nvptx_math_ops and is_float_dtype(dt):
+            if nvptx_math_emitter is None:
+                raise PDGCCompileError(f"NVPTX math emitter required for op {op}")
+            op_args = [vals[int(aid)] for aid in node.args]
+            vals[node.id] = nvptx_math_emitter(builder, module, op, dt, op_args)
         elif spec.arity == 1 and spec.num_kind == "float":
             a = vals[int(node.args[0])]
             if spec.llvm_intrinsic is not None:

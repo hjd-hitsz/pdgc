@@ -35,6 +35,27 @@ def batched_newton_workspace_bytes(
     return _sc.align64_int(_sc.align64_int(cursor) + oracle_ws)
 
 
+def batched_newton_single_workspace_bytes(
+    oracle_ir: KernelIR,
+    batch_dim: SymDim,
+    local_dim: int,
+    dtype: np.dtype,
+    dim_values: dict[SymDim, int],
+) -> int:
+    n, esz = int(local_dim), np.dtype(dtype).itemsize
+    has_obj = len(oracle_ir.outputs) == 3
+    counts = (
+        (1, n, n * n, n, n, n * n, n * n, n, n)
+        if has_obj
+        else (n, n * n, n * n, n, n)
+    )
+    cursor = 0
+    for cnt in counts:
+        cursor = _sc.align64_int(cursor) + cnt * esz
+    _, oracle_ws = WorkspacePlan(oracle_ir.workspaces).resolve({**dim_values, batch_dim: 1})
+    return _sc.align64_int(_sc.align64_int(cursor) + oracle_ws)
+
+
 def _loop(b: Any, n_val: Any, tag: str, body: Callable[[Any], None]) -> None:
     i64 = ir.IntType(64)
     fn, pre = b.function, b.block
@@ -371,4 +392,231 @@ def emit_batched_newton_module(
     return module
 
 
-__all__ = ["batched_newton_workspace_bytes", "emit_batched_newton_module"]
+def emit_batched_newton_one_fn(
+    module: ir.Module,
+    oracle_fn: ir.Function,
+    oracle_ir: KernelIR,
+    batch_dim: SymDim,
+    local_dim: int,
+    *,
+    fn_name: str = "__batched_newton_one",
+    internal: bool = True,
+) -> ir.Function:
+    if len(oracle_ir.outputs) not in (2, 3):
+        raise PDGCCompileError(
+            f"Batched Newton oracle must have 2 or 3 outputs, got {len(oracle_ir.outputs)}"
+        )
+    if batch_dim not in oracle_ir.sym_dims:
+        raise PDGCCompileError(f"Batched Newton batch_dim {batch_dim!r} not in oracle sym_dims")
+    existing = module.globals.get(fn_name)
+    if isinstance(existing, ir.Function):
+        return existing
+
+    has_obj = len(oracle_ir.outputs) == 3
+    dtype = oracle_ir.inputs[0].dtype
+    ty, f64, i8, i32, i64 = (
+        dtype_to_llvm(dtype), ir.DoubleType(), ir.IntType(8), ir.IntType(32), ir.IntType(64)
+    )
+    i8p, tp = i8.as_pointer(), ty.as_pointer()
+    n, n_ex = int(local_dim), len(oracle_ir.inputs) - 1
+    fn_ty = ir.FunctionType(
+        i32,
+        [i64.as_pointer(), i8p.as_pointer(), tp, i8p, i64, i32, f64, f64, f64.as_pointer()],
+    )
+    fn = ir.Function(module, fn_ty, name=fn_name)
+    if internal:
+        fn.linkage = "internal"
+    sym_arg, extra_arg, x_b, ws_b, ws_bytes, max_iter_arg, tol_arg, damping_arg, stats_b = fn.args
+
+    b: Any = ir.IRBuilder(fn.append_basic_block("entry"))
+    z0, z1 = ir.Constant(i64, 0), ir.Constant(i64, 1)
+    c_n, c_nn = ir.Constant(i64, n), ir.Constant(i64, n * n)
+    f32 = dtype == np.dtype(np.float32)
+    tol = b.fptrunc(tol_arg, ty) if f32 else tol_arg
+    damp = b.fptrunc(damping_arg, ty) if f32 else damping_arg
+    zero_f, one_f, half_f, c1_f = (llvm_const(dtype, v) for v in (0.0, 1.0, 0.5, 1e-4))
+    ok_st = ir.Constant(i32, int(KernelStatus.OK))
+    bnd_st = ir.Constant(i32, int(KernelStatus.ERR_BOUNDS))
+    ws_st = ir.Constant(i32, int(KernelStatus.ERR_WORKSPACE))
+    sqrt_fn = module.declare_intrinsic("llvm.sqrt", [ty])
+
+    in_ptrs = b.alloca(i8p, size=max(1 + n_ex, 1))
+    out_ptrs = b.alloca(i8p, size=len(oracle_ir.outputs))
+    iters_a, fev_a = b.alloca(i64), b.alloca(i64)
+    f_val_a, f_base_a, gn_a = b.alloca(ty), b.alloca(ty), b.alloca(ty)
+    reg_a, dg_a, alpha_a = b.alloca(ty), b.alloca(ty), b.alloca(ty)
+    ret_code_a, st_err_a, att_a, ls_a = (b.alloca(i32) for _ in range(4))
+
+    cur: Any = z0
+    f_ptr: Any = None
+    x_base_ptr: Any = None
+    d_ptr: Any = None
+    l_work: Any = None
+    y_work: Any = None
+    dx_buf: Any = None
+    if has_obj:
+        f_ptr, cur = _sc.emit_ws_slice(b, ws_b, cur, z1, dtype)
+        g_ptr, cur = _sc.emit_ws_slice(b, ws_b, cur, c_n, dtype)
+        h_ptr, cur = _sc.emit_ws_slice(b, ws_b, cur, c_nn, dtype)
+        x_base_ptr, cur = _sc.emit_ws_slice(b, ws_b, cur, c_n, dtype)
+        d_ptr, cur = _sc.emit_ws_slice(b, ws_b, cur, c_n, dtype)
+        h_reg, cur = _sc.emit_ws_slice(b, ws_b, cur, c_nn, dtype)
+        l_work, cur = _sc.emit_ws_slice(b, ws_b, cur, c_nn, dtype)
+        y_work, cur = _sc.emit_ws_slice(b, ws_b, cur, c_n, dtype)
+        neg_g, cur = _sc.emit_ws_slice(b, ws_b, cur, c_n, dtype)
+    else:
+        g_ptr, cur = _sc.emit_ws_slice(b, ws_b, cur, c_n, dtype)
+        h_ptr, cur = _sc.emit_ws_slice(b, ws_b, cur, c_nn, dtype)
+        h_reg, cur = _sc.emit_ws_slice(b, ws_b, cur, c_nn, dtype)
+        neg_g, cur = _sc.emit_ws_slice(b, ws_b, cur, c_n, dtype)
+        dx_buf, cur = _sc.emit_ws_slice(b, ws_b, cur, c_n, dtype)
+    cur = _sc.emit_align64(b, cur)
+    oracle_ws, oracle_ws_bytes = b.gep(ws_b, [cur]), b.sub(ws_bytes, cur)
+
+    b.store(z0, iters_a)
+    b.store(z0, fev_a)
+    b.store(zero_f, f_val_a)
+    b.store(zero_f, gn_a)
+    b.store(ir.Constant(i32, 4), ret_code_a)
+
+    done_bb, err_bb, num_bb, ws_ok = (
+        fn.append_basic_block(s) for s in ("bno_dn", "bno_er", "bno_nm", "bno_ws")
+    )
+    b.cbranch(b.icmp_signed("<", oracle_ws_bytes, z0), done_bb, ws_ok)
+
+    b.position_at_end(ws_ok)
+    b.store(b.bitcast(x_b, i8p), b.gep(in_ptrs, [z0]))
+    for p in range(n_ex):
+        ep = b.load(b.gep(extra_arg, [ir.Constant(i64, p)]))
+        b.store(ep, b.gep(in_ptrs, [ir.Constant(i64, 1 + p)]))
+    out_list = (f_ptr, g_ptr, h_ptr) if has_obj else (g_ptr, h_ptr)
+    for k, op in enumerate(out_list):
+        b.store(b.bitcast(op, i8p), b.gep(out_ptrs, [ir.Constant(i64, k)]))
+
+    st_init = b.call(oracle_fn, [sym_arg, in_ptrs, out_ptrs, oracle_ws, oracle_ws_bytes])
+    b.store(z1, fev_a)
+    b.store(st_init, st_err_a)
+    init_ok, it_cond = fn.append_basic_block("bno_iok"), fn.append_basic_block("bno_ic")
+    b.cbranch(b.icmp_signed("==", st_init, ok_st), init_ok, err_bb)
+
+    b.position_at_end(init_ok)
+    if has_obj:
+        f0 = b.load(f_ptr)
+        b.store(f0, f_val_a)
+        b.cbranch(_sc.emit_is_finite(b, module, f0, dtype), it_cond, num_bb)
+    else:
+        b.branch(it_cond)
+
+    b.position_at_end(err_bb)
+    st_v = b.load(st_err_a)
+    is_ws = b.or_(b.icmp_signed("==", st_v, ws_st), b.icmp_signed("==", st_v, bnd_st))
+    b.store(b.select(is_ws, ir.Constant(i32, 4), ir.Constant(i32, 3)), ret_code_a)
+    b.branch(done_bb)
+
+    b.position_at_end(num_bb)
+    b.store(ir.Constant(i32, 3), ret_code_a)
+    b.branch(done_bb)
+
+    b.position_at_end(it_cond)
+    gn_v = b.call(sqrt_fn, [_sc.emit_vec_dot(b, g_ptr, g_ptr, c_n, dtype, "bno_gn")])
+    b.store(gn_v, gn_a)
+    gn_ok, conv_bb, chk_max, it_body, it_maxed = (
+        fn.append_basic_block(s) for s in ("bno_gf", "bno_cv", "bno_cm", "bno_ib", "bno_mx")
+    )
+    b.cbranch(_sc.emit_is_finite(b, module, gn_v, dtype), gn_ok, num_bb)
+
+    b.position_at_end(gn_ok)
+    b.cbranch(b.fcmp_ordered("<=", gn_v, tol), conv_bb, chk_max)
+
+    b.position_at_end(chk_max)
+    it_v = b.load(iters_a)
+    b.cbranch(b.icmp_signed("<", it_v, b.sext(max_iter_arg, i64)), it_body, it_maxed)
+
+    b.position_at_end(it_body)
+    if has_obj:
+        _sc.emit_vec_copy(b, x_b, x_base_ptr, c_n, "bno_xb")
+        b.store(b.load(f_ptr), f_base_a)
+        dg_val = _emit_damped_spd_step(
+            b, module, h_ptr, g_ptr, d_ptr,
+            (h_reg, l_work, y_work, neg_g), (reg_a, att_a, dg_a), n, dtype, damp, "bno_sd",
+        )
+        b.store(one_f, alpha_a)
+        b.store(ir.Constant(i32, 0), ls_a)
+        ls_c, ls_b, ls_ok, ls_acc, ls_rej, ls_fail = (
+            fn.append_basic_block(s)
+            for s in ("bno_lsc", "bno_lsb", "bno_lso", "bno_lsa", "bno_lsr", "bno_lsf")
+        )
+        b.branch(ls_c)
+        b.position_at_end(ls_c)
+        ls_v = b.load(ls_a)
+        b.cbranch(b.icmp_signed("<", ls_v, ir.Constant(i32, 20)), ls_b, ls_fail)
+
+        b.position_at_end(ls_b)
+        al_v = b.load(alpha_a)
+        _sc.emit_vec_waxpy(b, x_b, x_base_ptr, al_v, d_ptr, c_n, "bno_ls")
+        st_ls = b.call(oracle_fn, [sym_arg, in_ptrs, out_ptrs, oracle_ws, oracle_ws_bytes])
+        b.store(b.add(b.load(fev_a), z1), fev_a)
+        b.store(st_ls, st_err_a)
+        b.cbranch(b.icmp_signed("==", st_ls, ok_st), ls_ok, err_bb)
+
+        b.position_at_end(ls_ok)
+        fnw = b.load(f_ptr)
+        rhs = b.fadd(b.load(f_base_a), b.fmul(c1_f, b.fmul(al_v, dg_val)))
+        arm = b.and_(_sc.emit_is_finite(b, module, fnw, dtype), b.fcmp_ordered("<=", fnw, rhs))
+        b.cbranch(arm, ls_acc, ls_rej)
+
+        b.position_at_end(ls_rej)
+        b.store(b.fmul(al_v, half_f), alpha_a)
+        b.store(b.add(ls_v, ir.Constant(i32, 1)), ls_a)
+        b.branch(ls_c)
+
+        b.position_at_end(ls_fail)
+        _sc.emit_vec_copy(b, x_base_ptr, x_b, c_n, "bno_xr")
+        b.store(ir.Constant(i32, 2), ret_code_a)
+        b.branch(done_bb)
+
+        b.position_at_end(ls_acc)
+        b.store(fnw, f_val_a)
+        b.store(b.add(it_v, z1), iters_a)
+        b.branch(it_cond)
+    else:
+        _sc.emit_vec_scale(b, neg_g, g_ptr, llvm_const(dtype, -1.0), c_n, "bno_ng")
+        for d_i in range(n):
+            dp = b.gep(h_ptr, [ir.Constant(i64, d_i * n + d_i)])
+            b.store(b.fadd(b.load(dp), damp), dp)
+        emit_lu_solve_inline(b, module, h_reg, h_ptr, neg_g, dx_buf, n, 1, dtype, num_bb, "bno_lu")
+        _sc.emit_vec_axpy(b, x_b, one_f, dx_buf, c_n, "bno_upd")
+        st_no = b.call(oracle_fn, [sym_arg, in_ptrs, out_ptrs, oracle_ws, oracle_ws_bytes])
+        b.store(b.add(b.load(fev_a), z1), fev_a)
+        b.store(st_no, st_err_a)
+        no_ok = fn.append_basic_block("bno_no")
+        b.cbranch(b.icmp_signed("==", st_no, ok_st), no_ok, err_bb)
+        b.position_at_end(no_ok)
+        b.store(b.add(it_v, z1), iters_a)
+        b.branch(it_cond)
+
+    for bb_t, code_t in ((conv_bb, 0), (it_maxed, 1)):
+        b.position_at_end(bb_t)
+        b.store(ir.Constant(i32, code_t), ret_code_a)
+        b.branch(done_bb)
+
+    b.position_at_end(done_bb)
+    f_fin, gn_fin = b.load(f_val_a), b.load(gn_a)
+    s_vals = (
+        b.fpext(f_fin, f64) if f32 else f_fin,
+        b.fpext(gn_fin, f64) if f32 else gn_fin,
+        b.sitofp(b.load(iters_a), f64),
+        b.sitofp(b.load(fev_a), f64),
+    )
+    for i_s, v_s in enumerate(s_vals):
+        b.store(v_s, b.gep(stats_b, [ir.Constant(i64, i_s)]))
+    b.ret(b.load(ret_code_a))
+    return fn
+
+
+__all__ = [
+    "batched_newton_workspace_bytes",
+    "batched_newton_single_workspace_bytes",
+    "emit_batched_newton_module",
+    "emit_batched_newton_one_fn",
+]

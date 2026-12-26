@@ -82,6 +82,7 @@ def _simd_base_offset(
 def check_simd_batch_loop(
     stage: BatchLoop,
     specs: dict[str, BufferSpec | WorkspaceBuf],
+    module: ir.Module | None = None,
 ) -> tuple[np.dtype, int] | None:
     if not stage.loop_dims or stage.body.regions:
         return None
@@ -94,7 +95,7 @@ def check_simd_batch_loop(
     dt = out_dtypes[0]
     if not is_float_dtype(dt) or any(d != dt for d in out_dtypes):
         return None
-    width = detect_simd_width(dt)
+    width = detect_simd_width(dt, module=module)
     if width <= 1:
         return None
 
